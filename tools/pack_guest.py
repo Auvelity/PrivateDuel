@@ -86,7 +86,7 @@ def package(home, build, output, binaries=None):
         for ext in (".dll", ".deps.json", ".runtimeconfig.json"):
             name = "LanDuel" + ext
             add(room/name, "room/"+name)
-        for file in ("Program.cs", "LocalRoomHost.cs", "InviteAuthentication.cs", "LanDuel.csproj"):
+        for file in ("Program.cs", "LocalRoomHost.cs", "InviteAuthentication.cs", "MapRelay.cs", "LanDuel.csproj"):
             add(root/"tools/LanDuel"/file, "source/LanDuel/"+file)
         add(root/"patches/osu-LICENCE.txt", "osu-LICENCE.txt")
         add(root/"LAN.md", "LAN.md")

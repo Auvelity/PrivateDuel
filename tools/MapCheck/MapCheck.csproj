@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DuelClient Condition="'$(DuelClient)' == ''">$(MSBuildThisFileDirectory)../../.work/osu</DuelClient>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LanDuel/LanDuel.csproj" />
+    <ProjectReference Include="$(DuelClient)/osu.Desktop/osu.Desktop.csproj" />
+    <Compile Include="$(DuelClient)/osu.Game/Online/Multiplayer/DuelMapFiles.cs" Link="DuelMapFiles.cs" />
+    <Compile Include="$(DuelClient)/osu.Game/Online/Multiplayer/DuelMapDownloads.cs" Link="DuelMapDownloads.cs" />
+    <Compile Include="$(DuelClient)/osu.Game/Online/Multiplayer/DuelMapTransport.cs" Link="DuelMapTransport.cs" />
+  </ItemGroup>
+</Project>

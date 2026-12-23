@@ -24,6 +24,7 @@ def inputs():
         "tools/PortableBuild.targets", "tools/Setup/Program.cs", "tools/Setup/InstallWindow.cs",
         "tools/Setup/InstallWindow.xaml", "tools/Setup/app.manifest", "tools/Catalog/Preferences.cs",
         "tools/LanGuest/LazerLocation.cs", "tools/LanDuel/InviteAuthentication.cs", "tools/LanDuel/LocalRoomHost.cs",
+        "tools/LanDuel/MapRelay.cs",
     ):
         yield ROOT / path, path
     for name in ("auth_host", "auth_service", "deck", "ghost", "ghost_library", "graveyard", "official_auth", "pack_guest", "pack_setup",
@@ -32,7 +33,7 @@ def inputs():
                  "stable_library", "target_board"):
         path = "tools/" + name + ".py"
         yield ROOT / path, path
-    for name in ("Catalog", "LanDuel", "LanGuest", "PreviewCheck", "Probe", "ReplayIndex"):
+    for name in ("Catalog", "LanDuel", "LanGuest", "MapCheck", "PreviewCheck", "Probe", "ReplayIndex"):
         for file in ("Program.cs", name + ".csproj"):
             path = "tools/" + name + "/" + file
             yield ROOT / path, path

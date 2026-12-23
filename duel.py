@@ -232,7 +232,7 @@ def invite_server():
     # A previous LAN window can remain running while installing a protocol update.
     project = ROOT / "tools/LanDuel"
     path = project / "bin/invite-v2/LanDuel.dll"
-    if not path.is_file() or any((project/name).stat().st_mtime > path.stat().st_mtime for name in ("Program.cs", "InviteAuthentication.cs", "LocalRoomHost.cs", "LanDuel.csproj")):
+    if not path.is_file() or any((project/name).stat().st_mtime > path.stat().st_mtime for name in ("Program.cs", "InviteAuthentication.cs", "LocalRoomHost.cs", "MapRelay.cs", "LanDuel.csproj")):
         run(DOTNET, "build", project, "-c", "Release", "--output", path.parent)
     return path
 

@@ -51,6 +51,7 @@ builder.WebHost.ConfigureKestrel(s =>
     if (!internet) s.Listen(bind, port);
 });
 await using var app = builder.Build();
+MapRelay.Attach(app, ip => IPAddress.IsLoopback(ip) || (!internet && Private(ip)));
 if (internet && Environment.GetEnvironmentVariable("DUEL_APP_CONFIG") == "1")
     InviteAuthentication.Attach(app, code, lobby.Accepts);
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(10), KeepAliveTimeout = TimeSpan.FromSeconds(20) });
@@ -109,6 +110,7 @@ sealed class Peer(WebSocket socket, Lobby lobby)
     public int[] Opening { get; private set; } = [];
     public bool SupportsDownload { get; private set; }
     public bool SupportsChat { get; private set; }
+    public bool SupportsTransfer { get; private set; }
     public readonly HashSet<int> DownloadOnly = [];
     public bool NeedsVersionCheck => Pool.Values.Any(hash => hash.Length == 0);
     public string? RoomKey;
@@ -183,6 +185,7 @@ sealed class Peer(WebSocket socket, Lobby lobby)
             if (Mod == "MR") Mod = "NM"; // Mirror is a personal lane preference.
             SupportsDownload = hello.TryGetProperty("deferredMaps", out var capability) && capability.ValueKind == JsonValueKind.True;
             SupportsChat = hello.TryGetProperty("roomChat", out var chat) && chat.ValueKind == JsonValueKind.True;
+            SupportsTransfer = hello.TryGetProperty("mapRelay", out var relay) && relay.ValueKind == JsonValueKind.True;
             Send(new { type = "ok", customHand = true, deferredMaps = true });
             var join = await Read(16384, 40, token);
             var maps = join.GetProperty("maps");
@@ -298,8 +301,9 @@ sealed class Lobby
             first.Seat = 0;
             peer.Seat = 1;
             bool roomChat = peer.SupportsChat && first.SupportsChat;
-            first.Send(new { type = "paired", opponent = peer.Name, profile = peer.ProfileId, maps = first.Pool.Keys.ToArray(), roomChat });
-            peer.Send(new { type = "paired", opponent = first.Name, profile = first.ProfileId, maps = peer.Pool.Keys.ToArray(), roomChat });
+            bool mapRelay = peer.SupportsTransfer && first.SupportsTransfer;
+            first.Send(new { type = "paired", opponent = peer.Name, profile = peer.ProfileId, maps = first.Pool.Keys.ToArray(), roomChat, mapRelay });
+            peer.Send(new { type = "paired", opponent = first.Name, profile = first.ProfileId, maps = peer.Pool.Keys.ToArray(), roomChat, mapRelay });
             Console.WriteLine($"已配对，两侧牌库分别为 {first.Pool.Count} 和 {peer.Pool.Count} 张。");
             return true;
         }
@@ -343,6 +347,27 @@ sealed class Match(Peer[] players)
     private int round = 1;
     private int map;
     private readonly (int Set, string Hash)[] versions = new (int, string)[2];
+    private readonly bool[] missing = new bool[2];
+    private MapRelay? transfer;
+    private bool transferUsed;
+
+    // Called only with the lobby lock held. A request never chooses a file or its provider.
+    private void OfferMap(int sender)
+    {
+        int recipient = 1 - sender;
+        if (transferUsed || !received[sender] || !missing[recipient] || received[recipient] || players.Any(p => !p.SupportsTransfer)) return;
+        transferUsed = true;
+        transfer = new MapRelay();
+        var (set, hash) = versions[sender];
+        players[sender].Send(new { type = "sendMap", round, map, set, hash, ticket = transfer.Upload });
+        players[recipient].Send(new { type = "receiveMap", round, map, set, hash, ticket = transfer.Download });
+    }
+
+    private void EndTransfer()
+    {
+        transfer?.Stop();
+        transfer = null;
+    }
     private int winner = -1;
     private readonly Queue<long>[] recentMessages = [new(), new()];
 
@@ -369,6 +394,7 @@ sealed class Match(Peer[] players)
 
     public void Left(int who)
     {
+        EndTransfer();
         if (phase == Phase.Done) return;
         phase = Phase.Done;
         players[1 - who].Send(new { type = "error", reason = "对手离开或连接中断，已结束本局" });
@@ -431,6 +457,30 @@ sealed class Match(Peer[] players)
             return;
         }
         if (phase == Phase.Done) return;
+        if (type is "needMap" or "cancelMap")
+        {
+            // Late cancellations can race with a manual import or the next round.
+            if (phase != Phase.AwaitMap || players.Any(p => !p.SupportsTransfer) ||
+                msg.GetProperty("round").GetInt32() != round || msg.GetProperty("map").GetInt32() != map) return;
+            if (type == "cancelMap")
+            {
+                if (transferUsed && transfer == null) return;
+                EndTransfer();
+                transferUsed = true;
+                foreach (var peer in players) peer.Send(new { type = "mapUnavailable", round, map });
+            }
+            else if (!transferUsed && !received[i] && !missing[i])
+            {
+                missing[i] = true;
+                if (missing[1 - i])
+                {
+                    // If one player fetches the map first, they can still supply it to the other.
+                    foreach (var peer in players) peer.Send(new { type = "mapUnavailable", round, map });
+                }
+                else OfferMap(1 - i);
+            }
+            return;
+        }
         if (phase != Phase.Loading && msg.GetProperty("round").GetInt32() != round) throw new InvalidDataException();
         switch (phase, type)
         {
@@ -460,6 +510,8 @@ sealed class Match(Peer[] players)
                 Guid key = msg.GetProperty("key").GetGuid();
                 if (active != i || !hands[i].Remove(key, out map)) throw new InvalidDataException();
                 phase = Phase.AwaitMap;
+                Array.Clear(missing);
+                transferUsed = false;
                 foreach (var peer in players) peer.Send(new { type = "reveal", key, map, round, set = players[i].Sets[map], hash = players[i].Pool[map] });
                 break;
             case (Phase.AwaitMap, "prepared"):
@@ -474,7 +526,14 @@ sealed class Match(Peer[] players)
                         throw new InvalidDataException();
                     versions[i] = (set, hash.ToLowerInvariant());
                 }
-                if (!Barrier(i)) break;
+                else versions[i] = (players[active].Sets[map], players[active].Pool[map]);
+                missing[i] = false;
+                if (!Barrier(i))
+                {
+                    OfferMap(i);
+                    break;
+                }
+                EndTransfer();
                 if (checkVersion && versions[0] != versions[1])
                 {
                     foreach (var peer in players) peer.Send(new { type = "versionMismatch", map, round });
