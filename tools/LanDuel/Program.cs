@@ -22,7 +22,7 @@ var addresses = NetworkInterface.GetAllNetworkInterfaces()
     .DistinctBy(a => a.Address).ToArray();
 if (!internet && addresses.Length == 0)
 {
-    Console.Error.WriteLine("没有可用的局域网 IPv4 地址，请先连接宿舍网络。");
+    Console.Error.WriteLine("没有可用的局域网 IPv4 地址，请检查网络连接。");
     return 1;
 }
 int choice = 1;
@@ -30,7 +30,7 @@ if (!internet && addresses.Length > 1)
 {
     for (int i = 0; i < addresses.Length; i++)
         Console.WriteLine($"{i + 1}    {addresses[i].Name}    {addresses[i].Address}");
-    Console.Write("选择和舍友相连的网络编号  ");
+    Console.Write("请选择对方能访问的网卡编号  ");
     if (!int.TryParse(Console.ReadLine(), out choice) || choice < 1 || choice > addresses.Length) return 1;
 }
 

@@ -11,7 +11,7 @@ def inputs():
     yield public if public.is_file() else ROOT / "README.md", "README.md"
     for path in (
         ".gitignore", ".gitattributes", ".github/ISSUE_TEMPLATE/bug_report.md", "RELEASE_NOTES.md",
-        "LAN.md", "duel.py", "duel_worker.py", "client.example.json", "server.example.json",
+        "LAN.md", "BUILD.md", "duel.py", "duel_worker.py", "client.example.json", "server.example.json",
         "Host OAuth.cmd", "Stop OAuth.cmd", "auth/README.md", "auth/service.mjs",
         "auth/standalone.mjs", "auth/service.test.mjs", "tests/test_auth_service.py",
         "Private Duel.cmd", "Import lazer settings.cmd", "Configure OAuth.cmd", "Expand Ghost.cmd",
