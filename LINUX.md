@@ -2,6 +2,8 @@
 
 这是与 Windows v0.1.0-beta.3 使用相同房间协议的 Linux 测试版。压缩包包含客户端、曲库读取工具、房间服务和 .NET 10 运行时。需要 x86_64、glibc 桌面环境和 Python 3.10 或更高版本。ARM64 和 musl 不在本包支持范围内。
 
+[Linux x86_64 测试版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-x64.tar.gz) · [SHA-256 校验文件](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-x64.tar.gz.sha256) · [Linux 源码包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-source.zip)
+
 ## 如何游玩
 
 在下载目录打开终端，将压缩包解压到可写、允许执行文件的 Linux 目录。下面以主目录为例。

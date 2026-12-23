@@ -1,8 +1,24 @@
 # Private Duel v0.1.0-beta.3
 
-[Windows 安装包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-Setup.exe) · [便携版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-win-x64.zip) · [玩家指南](https://github.com/Auvelity/PrivateDuel/blob/main/LAN.md)
+[Windows 安装包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-Setup.exe) · [Windows 便携版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-win-x64.zip) · [Linux x86_64 测试版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-x64.tar.gz) · [玩家指南](https://github.com/Auvelity/PrivateDuel/blob/main/LAN.md)
 
 Private Duel 基于 osu!lazer 的 Ranked Play，支持使用本机 stable 和 lazer 曲库进行 osu!mania 4K、6K、7K 对战。玩家轮流从手牌中选歌，每轮按分差和伤害倍率扣血。支持单人挑战、Ghost 回放对战和双人房间。
+
+## Linux x86_64 测试版
+
+Windows beta.3 和 Linux 玩家可以互相创建和加入房间。双方选择相同的键数和 Mod 组，各自从本机曲库抽牌。已经安装 Windows beta.3 的玩家可以继续使用当前版本。
+
+Linux 便携包自带 .NET 10 运行时，需要 glibc 桌面环境和 Python 3.10 或更高版本。先关闭正式版 lazer，再在下载目录打开终端运行以下命令。
+
+```sh
+tar -xzf PrivateDuel-linux-x64.tar.gz
+cd PrivateDuel
+./PrivateDuel.sh
+```
+
+启动器自动查找 AppImage 和 Flatpak 版 lazer 的曲库。想沿用正式版的皮肤、流速和键位，可以将最后一行换成 `./PrivateDuel.sh --import-settings`。Linux 版的官网授权只在本次运行期间有效。更多选项见 [Linux 使用说明](https://github.com/Auvelity/PrivateDuel/blob/main/LINUX.md)。
+
+已在隔离环境中验证 Windows 与 Linux 双向建房、加入、发牌和聊天。实际桌面显示、音频延迟和公网真人对战仍待验证。
 
 ## beta.3 更新内容
 
@@ -15,14 +31,18 @@ Private Duel 基于 osu!lazer 的 Ranked Play，支持使用本机 stable 和 la
 
 ## 下载和安装
 
-适用于 Windows x64。首次运行需要本机有可用的 stable 或 lazer 曲库。安装包暂未签名。缺少对应版本的游戏资源时，启动器会从 NuGet 下载并校验约 113 MiB 的文件。
+首次运行需要本机有可用的 stable 或 lazer 曲库。Windows 安装包暂未签名。缺少对应版本的游戏资源时，启动器会从 NuGet 下载并校验约 113 MiB 的文件。
 
 | 发布文件 | 使用方法 |
 | --- | --- |
 | `PrivateDuel-Setup.exe` | 运行安装器，选择安装位置和正式版 lazer 数据目录。可导入当前皮肤、键位和常用游戏设置。 |
 | `PrivateDuel-win-x64.zip` | 完整解压到新目录，双击 `Private Duel.cmd` 启动。 |
-| `PrivateDuel-source.zip` | 本版本源码，编译方法见[构建文档](https://github.com/Auvelity/PrivateDuel/blob/main/BUILD.md)。 |
-| `SHA256SUMS.txt` | 上述三个下载文件的校验值。 |
+| `PrivateDuel-source.zip` | Windows beta.3 发布时的源码，编译方法见[构建文档](https://github.com/Auvelity/PrivateDuel/blob/main/BUILD.md)。 |
+| `SHA256SUMS.txt` | 上述三个 Windows 发布文件的校验值。 |
+| [Linux x86_64 测试版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-x64.tar.gz) | 解压后运行 `./PrivateDuel.sh`。可另行下载 [SHA-256 校验文件](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-x64.tar.gz.sha256)。 |
+| [Linux 源码包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-source.zip) | 对应[提交 26b476e](https://github.com/Auvelity/PrivateDuel/tree/26b476e1e0ac15dcfdf0287540f49fd2cfac744a)，包含 Linux 启动器、打包脚本和跨平台适配。 |
+
+GitHub 自动生成的 Source code 压缩包对应原始 beta.3 标签。编译 Linux 版请使用上表的 Linux 源码包或仓库主分支。
 
 **从旧版升级**　退出旧客户端，关闭手动开启的房间服务。安装版运行新版安装器，便携版解压到新目录。两人都在主菜单底部确认版本为 `v0.1.0-beta.3` 后，再重新创建房间。
 

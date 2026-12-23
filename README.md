@@ -4,7 +4,7 @@ Private Duel 是基于 [osu!lazer](https://github.com/ppy/osu) 的 osu!mania 对
 
 **Windows x64 · Linux x86_64** · [v0.1.0-beta.3](https://github.com/Auvelity/PrivateDuel/releases/tag/v0.1.0-beta.3) · 非官方预发布版
 
-[Windows 安装包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-Setup.exe) · [Windows 便携版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-win-x64.zip) · [Linux 使用说明](LINUX.md) · [更新日志和校验值](https://github.com/Auvelity/PrivateDuel/releases/tag/v0.1.0-beta.3) · [完整玩家指南](LAN.md)
+[Windows 安装包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-Setup.exe) · [Windows 便携版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-win-x64.zip) · [Linux x86_64 测试版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-x64.tar.gz) · [更新日志和校验值](https://github.com/Auvelity/PrivateDuel/releases/tag/v0.1.0-beta.3) · [完整玩家指南](LAN.md)
 
 ## 如何游玩
 

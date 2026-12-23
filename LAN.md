@@ -19,15 +19,16 @@ Private Duel 使用本机安装的 osu!mania 谱面组成牌库。每张牌代�
 
 ### 下载和启动
 
-Windows 用户可在 [GitHub Releases](https://github.com/Auvelity/PrivateDuel/releases) 的 **Assets** 中选择 x64 安装版或便携版。Linux 用户可使用 x86_64 便携包，参阅 [Linux 使用说明](LINUX.md)。两个平台使用同一套对战规则和房间码，创建和加入房间均在游戏中完成。
+Windows 用户可在 [GitHub Releases](https://github.com/Auvelity/PrivateDuel/releases) 的 **Assets** 中选择 x64 安装版或便携版。Linux 用户可以下载 [Linux x86_64 测试版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-linux-x64.tar.gz)，参阅 [Linux 使用说明](LINUX.md)。两个平台使用同一套对战规则和房间码，创建和加入房间均在游戏中完成。
 
 | 文件 | 用途 |
 | --- | --- |
 | `PrivateDuel-Setup.exe` | 安装版。可以选择安装路径、导入正式版设置，并创建快捷方式。 |
 | `PrivateDuel-win-x64.zip` | 便携版。完整解压后即可运行，适合保留多个独立配置。 |
 | `PrivateDuel-linux-x64.tar.gz` | Linux 测试版。在用户目录解压后运行 `./PrivateDuel.sh`。校验值见同名的 `.sha256` 文件。 |
-| `PrivateDuel-source.zip` | 该版本的源码和构建工具，需要自行编译。 |
-| `SHA256SUMS.txt` | 对应版本的安装包、便携包和源码包校验值。 |
+| `PrivateDuel-linux-source.zip` | 包含 Linux 适配的完整源码和构建工具。 |
+| `PrivateDuel-source.zip` | Windows beta.3 发布时的源码和构建工具。 |
+| `SHA256SUMS.txt` | Windows 安装包、便携包和原始源码包的校验值。 |
 
 **Windows 安装版**
 
