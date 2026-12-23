@@ -1,0 +1,6 @@
+{
+  "DUEL_WEB": "http://127.0.0.1:8080",
+  "DUEL_HUB": "http://127.0.0.1:8081",
+  "DUEL_CLIENT_ID": "",
+  "DUEL_CLIENT_SECRET": ""
+}

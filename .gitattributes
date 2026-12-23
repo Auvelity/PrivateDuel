@@ -1,0 +1,10 @@
+* text=auto
+*.patch -text
+*.cmd text eol=crlf
+*.py text eol=lf
+*.mjs text eol=lf
+*.md text eol=lf
+*.cs text eol=lf
+*.csproj text eol=lf
+*.sql text eol=lf
+*.json text eol=lf

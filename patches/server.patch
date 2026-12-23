@@ -1,0 +1,852 @@
+diff --git a/osu.Server.Spectator.Tests/RankedPlay/CustomDeckTests.cs b/osu.Server.Spectator.Tests/RankedPlay/CustomDeckTests.cs
+new file mode 100644
+index 0000000..6011463
+--- /dev/null
++++ b/osu.Server.Spectator.Tests/RankedPlay/CustomDeckTests.cs
+@@ -0,0 +1,257 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Threading.Tasks;
++using Moq;
++using osu.Game.Online.Multiplayer;
++using osu.Game.Online.Multiplayer.MatchTypes.RankedPlay;
++using osu.Game.Online.RankedPlay;
++using osu.Game.Online.Rooms;
++using osu.Server.Spectator.Database;
++using osu.Server.Spectator.Database.Models;
++using osu.Server.Spectator.Hubs.Multiplayer;
++using osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue;
++using osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay;
++using osu.Server.Spectator.Tests.Multiplayer;
++using Xunit;
++
++namespace osu.Server.Spectator.Tests.RankedPlay
++{
++    [Collection("Tests that adjust global AppSettings")]
++    public class CustomDeckTests : MultiplayerTest
++    {
++        private matchmaking_pool configurePool(int count, string source = "list")
++        {
++            var pool = new matchmaking_pool
++            {
++                id = 42, name = source == "ghost" ? "[Ghost] Test" : "Test deck", active = true, lobby_size = 2,
++                type = matchmaking_pool_type.ranked_play, duel_deck = source
++            };
++            var maps = Enumerable.Range(1000, count).Select(i => new database_beatmap
++            {
++                beatmap_id = i, difficultyrating = 4.5, checksum = i.ToString("x32"),
++                ghost_total = pool.IsGhost ? 700000u : null,
++                ghost_json = pool.IsGhost ? $"{{\"beatmap_id\":{i},\"total_score\":700000,\"passed\":true}}" : null
++            }).ToArray();
++            Database.Setup(db => db.GetDuelDeckBeatmapsAsync(pool.id, source, 0, 0)).ReturnsAsync(maps);
++            Database.Setup(db => db.GetMatchmakingPoolAsync(pool.id)).ReturnsAsync(pool);
++            return pool;
++        }
++
++        [Theory]
++        [InlineData(20, "list", 20)]
++        [InlineData(49, "ranked", 49)]
++        [InlineData(300, "list", 50)]
++        [InlineData(230000, "ranked", 50)]
++        public async Task SamplesOnlyEligibleDifficulties(int size, string source, int expected)
++        {
++            var pool = configurePool(size, source);
++            var selector = await MatchmakingBeatmapSelector.Initialise(pool, DatabaseFactory.Object);
++            for (int n = 0; n < 20; n++)
++            {
++                var deck = selector.GetAppropriateBeatmaps(50, []);
++                Assert.Equal(expected, deck.Length);
++                Assert.Equal(expected, deck.Select(m => m.beatmap_id).Distinct().Count());
++                Assert.All(deck, map =>
++                {
++                    Assert.InRange(map.beatmap_id, 1000, 999 + size);
++                    var item = map.ToPlaylistItem();
++                    Assert.Equal(map.beatmap_id.ToString("x32"), item.BeatmapChecksum);
++                    Assert.Empty(item.RequiredMods);
++                    Assert.Equal(4.5, item.StarRating);
++                });
++            }
++            Assert.False(pool.ranked);
++            Database.Verify(db => db.GetMatchmakingGlobalPoolBeatmapsAsync(It.IsAny<int>(), It.IsAny<int>()), Times.Never);
++            Database.Verify(db => db.GetMatchmakingPoolBeatmapsAsync(It.IsAny<uint>()), Times.Never);
++        }
++
++        [Theory]
++        [InlineData(0, "ranked")]
++        [InlineData(19, "list")]
++        [InlineData(19, "ghost")]
++        [InlineData(50, "unknown")]
++        public async Task RejectsInvalidDeckBeforeQueueing(int size, string source)
++        {
++            var pool = configurePool(size, source);
++            await Assert.ThrowsAsync<InvalidOperationException>(
++                () => MatchmakingBackgroundService.AddToQueueAsync(UserStates.GetEntityUnsafe(USER_ID)!, (int)pool.id));
++            UserReceiver.Verify(u => u.MatchmakingQueueJoined(), Times.Never);
++        }
++
++        [Fact]
++        public async Task GhostRechecksScoresAtNextQueueEntry()
++        {
++            var pool = configurePool(20, "ghost");
++            var player = UserStates.GetEntityUnsafe(USER_ID)!;
++            await MatchmakingBackgroundService.AddToQueueAsync(player, (int)pool.id);
++            await MatchmakingBackgroundService.RemoveFromQueueAsync(player);
++            var rows = await Database.Object.GetDuelDeckBeatmapsAsync(pool.id, "ghost", 0, 0);
++            rows[0].ghost_total = 800000;
++            await Assert.ThrowsAsync<InvalidOperationException>(() => MatchmakingBackgroundService.AddToQueueAsync(player, (int)pool.id));
++            Assert.False(MatchmakingBackgroundService.IsInQueue(player));
++            UserReceiver.Verify(u => u.MatchmakingQueueJoined(), Times.Once);
++        }
++
++        [Fact]
++        public void IndependentGhostInvites()
++        {
++            var queue = new MatchmakingQueue(configurePool(20, "ghost"));
++            queue.Add(new MatchmakingQueueUser("first") { UserId = USER_ID });
++            queue.Add(new MatchmakingQueueUser("second") { UserId = USER_ID_2 });
++            var groups = queue.Update().FormedGroups;
++            Assert.Equal(2, groups.Count);
++            Assert.NotEqual(groups[0].Identifier, groups[1].Identifier);
++            Assert.All(groups, group => Assert.Single(group.Users));
++        }
++
++        [Fact]
++        public async Task SingleConnectionGhostMatch()
++        {
++            var pool = configurePool(21, "ghost");
++            var player = UserStates.GetEntityUnsafe(USER_ID)!;
++            LegacyIO.Setup(io => io.CreateRoomAsync(It.IsAny<int>(), It.IsAny<MultiplayerRoom>(), It.IsAny<bool>())).ReturnsAsync(ROOM_ID);
++            Database.Setup(db => db.GetRealtimeRoomAsync(ROOM_ID)).ReturnsAsync(new multiplayer_room
++            {
++                type = database_match_type.ranked_play, ends_at = DateTimeOffset.Now.AddMinutes(5), user_id = USER_ID
++            });
++            Database.Setup(db => db.GetAllScoresForPlaylistItem(It.IsAny<long>()))
++                    .ReturnsAsync((IEnumerable<SoloScore>)[new SoloScore { user_id = USER_ID, total_score = 900000 }]);
++
++            await MatchmakingBackgroundService.AddToQueueAsync(player, (int)pool.id);
++            await MatchmakingBackgroundService.ExecuteOnceAsync();
++            await MatchmakingBackgroundService.AcceptInvitationAsync(player);
++            UserReceiver.Verify(u => u.MatchmakingRoomReady(ROOM_ID, It.IsAny<string>()), Times.Once);
++            User2Receiver.Verify(u => u.MatchmakingRoomReady(It.IsAny<long>(), It.IsAny<string>()), Times.Never);
++            var room = Rooms.GetEntityUnsafe(ROOM_ID)!;
++            var controller = Assert.IsType<RankedPlayMatchController>(room.MatchController);
++            var state = controller.State;
++            int ghostId = controller.GhostId!.Value;
++            Assert.False(await ((IMatchController)controller).UserCanJoin(ghostId));
++            await Hub.JoinRoom(ROOM_ID);
++            Task skip() => room.SkipToEndOfCountdown(room.FindCountdownOfType<RankedPlayStageCountdown>());
++            Assert.Single(room.Users);
++            Assert.Equal(2, state.Users.Count);
++            Assert.All(state.Users.Values, user => Assert.Equal(5, user.Hand.Count));
++            await skip();
++            await Hub.DiscardCards(state.Users[USER_ID].Hand.ToArray());
++            Assert.Equal(6, controller.DeckCount);
++            await skip();
++            await skip();
++            var turns = new HashSet<int>();
++            foreach (int expectedLife in new[] { 750000, 300000, 0 })
++            {
++                Assert.Equal(RankedPlayStage.CardPlay, state.Stage);
++                turns.Add(state.ActiveUserId!.Value);
++                if (state.ActiveUserId == ghostId)
++                    await skip();
++                else
++                    await Hub.PlayCard(state.ActiveUser!.Hand.First());
++                await Assert.ThrowsAsync<InvalidOperationException>(() => Hub.DuelGhostResult(controller.CurrentItem.ID));
++                await Hub.ChangeBeatmapAvailability(BeatmapAvailability.LocallyAvailable());
++                await Hub.ChangeState(MultiplayerUserState.Ready);
++                await skip();
++                // Only mocked state transitions. No game, input frames, or score uploads.
++                await LoadAndFinishGameplay(ContextUser);
++                Assert.Equal(RankedPlayStage.Results, state.Stage);
++                Assert.Equal(expectedLife, state.Users[ghostId].Life);
++                Assert.Equal($"{{\"beatmap_id\":{controller.CurrentItem.BeatmapID},\"total_score\":700000,\"passed\":true}}", await Hub.DuelGhostResult(controller.CurrentItem.ID));
++                await Assert.ThrowsAsync<InvalidOperationException>(() => Hub.DuelGhostResult(controller.CurrentItem.ID + 1));
++                await skip();
++            }
++            Assert.Equal(2, turns.Count);
++            Assert.Equal(RankedPlayStage.Ended, state.Stage);
++            Assert.Equal(USER_ID, state.WinningUserId);
++            Database.Verify(db => db.UpdateMatchmakingUserStatsAsync(It.IsAny<matchmaking_user_stats>()), Times.Never);
++        }
++
++        [Theory]
++        [InlineData(20, "list")]
++        [InlineData(80, "ranked")]
++        public async Task NativeDuelPlaysThreeRounds(int size, string source)
++        {
++            var pool = configurePool(size, source);
++            var selector = await MatchmakingBeatmapSelector.Initialise(pool, DatabaseFactory.Object);
++            Database.Setup(db => db.GetRealtimeRoomAsync(ROOM_ID)).ReturnsAsync(new multiplayer_room
++            {
++                type = database_match_type.ranked_play, ends_at = DateTimeOffset.Now.AddMinutes(5), user_id = USER_ID
++            });
++            Database.Setup(db => db.GetAllScoresForPlaylistItem(It.IsAny<long>()))
++                    .ReturnsAsync((IEnumerable<SoloScore>)[
++                        new SoloScore { user_id = USER_ID, total_score = 900000 },
++                        new SoloScore { user_id = USER_ID_2, total_score = 700000 }
++                    ]);
++
++            ServerMultiplayerRoom room;
++            using (var locked = await Rooms.GetForUse(ROOM_ID, true))
++            {
++                locked.Item = room = await ServerMultiplayerRoom.InitialiseMatchmakingRoomAsync(
++                    ROOM_ID, RoomController, DatabaseFactory.Object, EventDispatcher, LoggerFactory.Object, pool,
++                    new[] { USER_ID, USER_ID_2 }.Select(id => new MatchmakingQueueUser(id.ToString()) { UserId = id }).ToArray(),
++                    selector, MatchmakingBackgroundService);
++            }
++
++            var controller = Assert.IsType<RankedPlayMatchController>(room.MatchController);
++            var state = controller.State;
++            Assert.False(controller.Ranked);
++            Task skip() => room.SkipToEndOfCountdown(room.FindCountdownOfType<RankedPlayStageCountdown>());
++            await Hub.JoinRoom(ROOM_ID);
++            SetUserContext(ContextUser2);
++            await Hub.JoinRoom(ROOM_ID);
++            Assert.Equal(RankedPlayStage.RoundWarmup, state.Stage);
++            await skip();
++            Assert.Equal(RankedPlayStage.CardDiscard, state.Stage);
++            int first = state.ActiveUserId!.Value;
++            foreach (int id in new[] { USER_ID, USER_ID_2 })
++            {
++                SetUserContext(id == USER_ID ? ContextUser : ContextUser2);
++                var hand = state.Users[id].Hand;
++                Assert.Equal(5, hand.Count);
++                var before = hand.ToArray();
++                await Hub.DiscardCards(before);
++                Assert.Equal(5, hand.Count);
++                Assert.Empty(before.Intersect(hand));
++            }
++            Assert.Equal(Math.Min(size, 50) - 20, controller.DeckCount);
++            await skip();
++            await skip();
++
++            HashSet<int> played = [];
++            int[] expectedLife = [750000, 300000, 0];
++            for (int i = 0; i < 3; ++i)
++            {
++                Assert.Equal(RankedPlayStage.CardPlay, state.Stage);
++                Assert.Equal(i + 1, state.CurrentRound);
++                Assert.Equal((i + 1) * 0.5, state.DamageMultiplier);
++                Assert.Equal(i != 1, first == state.ActiveUserId);
++                SetUserContext(state.ActiveUserId == USER_ID ? ContextUser : ContextUser2);
++                await Hub.PlayCard(state.ActiveUser!.Hand.First());
++                int mapId = controller.CurrentItem.BeatmapID;
++                Assert.InRange(mapId, 1000, 999 + size);
++                Assert.True(played.Add(mapId));
++                Assert.Equal(RankedPlayStage.FinishCardPlay, state.Stage);
++                foreach (var player in new[] { ContextUser, ContextUser2 })
++                {
++                    SetUserContext(player);
++                    await Hub.ChangeBeatmapAvailability(BeatmapAvailability.LocallyAvailable());
++                }
++                Assert.Equal(RankedPlayStage.GameplayWarmup, state.Stage);
++                foreach (var player in new[] { ContextUser, ContextUser2 })
++                {
++                    SetUserContext(player);
++                    await Hub.ChangeState(MultiplayerUserState.Ready);
++                }
++                await skip();
++                Assert.Equal(RankedPlayStage.Gameplay, state.Stage);
++                await LoadAndFinishGameplay(ContextUser, ContextUser2);
++                Assert.Equal(RankedPlayStage.Results, state.Stage);
++                Assert.Equal(expectedLife[i], state.Users[USER_ID_2].Life);
++                Assert.Equal(i + 1, state.Users[USER_ID_2].DamageInfo!.Multiplier);
++                await skip();
++            }
++            Assert.Equal(RankedPlayStage.Ended, state.Stage);
++            Assert.Equal(USER_ID, state.WinningUserId);
++            Database.Verify(db => db.UpdateMatchmakingUserStatsAsync(It.IsAny<matchmaking_user_stats>()), Times.Never);
++        }
++    }
++}
+diff --git a/osu.Server.Spectator/Authentication/ConfigureJwtBearerOptions.cs b/osu.Server.Spectator/Authentication/ConfigureJwtBearerOptions.cs
+index 5915bff..f2a8532 100644
+--- a/osu.Server.Spectator/Authentication/ConfigureJwtBearerOptions.cs
++++ b/osu.Server.Spectator/Authentication/ConfigureJwtBearerOptions.cs
+@@ -57,7 +57,7 @@ namespace osu.Server.Spectator.Authentication
+             options.TokenValidationParameters = new TokenValidationParameters
+             {
+                 IssuerSigningKey = new RsaSecurityKey(rsa),
+-                ValidAudience = "5", // should match the client ID assigned to osu! in the osu-web target deploy.
++                ValidAudience = Environment.GetEnvironmentVariable("DUEL_CLIENT_ID") ?? "5",
+                 // TODO: figure out why this isn't included in the token.
+                 ValidateIssuer = false,
+                 ValidIssuer = "https://osu.ppy.sh/"
+@@ -158,7 +158,7 @@ namespace osu.Server.Spectator.Authentication
+         /// </summary>
+         private static RSACryptoServiceProvider getKeyProvider()
+         {
+-            string key = File.ReadAllText("oauth-public.key");
++            string key = File.ReadAllText(Environment.GetEnvironmentVariable("DUEL_PUBLIC_KEY") ?? "oauth-public.key");
+ 
+             key = key.Replace("-----BEGIN PUBLIC KEY-----", "");
+             key = key.Replace("-----END PUBLIC KEY-----", "");
+diff --git a/osu.Server.Spectator/Database/DatabaseAccess.cs b/osu.Server.Spectator/Database/DatabaseAccess.cs
+index 5ae621a..5bcdb2d 100644
+--- a/osu.Server.Spectator/Database/DatabaseAccess.cs
++++ b/osu.Server.Spectator/Database/DatabaseAccess.cs
+@@ -701,7 +701,17 @@ namespace osu.Server.Spectator.Database
+         {
+             var connection = await getConnectionAsync();
+ 
+-            return (await connection.QueryAsync<matchmaking_pool>("SELECT * FROM `matchmaking_pools` WHERE `active` = 1")).ToArray();
++            var pools = (await connection.QueryAsync<matchmaking_pool>("SELECT * FROM `matchmaking_pools` WHERE `active` = 1")).ToArray();
++            if (!pools.Any(p => p.IsGhost))
++                return pools;
++
++            // Hide expired snapshot pools from freshly loaded menus, before invitation and room validation.
++            var playable = (await connection.QueryAsync<uint>("""
++                SELECT pool_id FROM duel_eligible_beatmaps
++                WHERE duel_deck = 'ghost'
++                GROUP BY pool_id HAVING COUNT(*) >= 20
++                """)).ToHashSet();
++            return pools.Where(p => !p.IsGhost || playable.Contains(p.id)).ToArray();
+         }
+ 
+         public async Task<matchmaking_pool?> GetMatchmakingPoolAsync(uint poolId)
+@@ -758,6 +768,17 @@ namespace osu.Server.Spectator.Database
+             });
+         }
+ 
++        public async Task<database_beatmap[]> GetDuelDeckBeatmapsAsync(uint poolId, string source, int rulesetId, int variant)
++        {
++            var connection = await getConnectionAsync();
++            const string sql = """
++                SELECT beatmap_id, playmode, checksum, difficultyrating, ghost_total, ghost_json
++                FROM duel_eligible_beatmaps
++                WHERE pool_id = @poolId AND duel_deck = @source AND playmode = @rulesetId AND variant_id = @variant
++                """;
++            return (await connection.QueryAsync<database_beatmap>(sql, new { poolId, source, rulesetId, variant })).ToArray();
++        }
++
+         public async Task<database_beatmap[]> GetMatchmakingGlobalPoolBeatmapsAsync(int rulesetId, int variant)
+         {
+             var connection = await getConnectionAsync();
+@@ -873,8 +894,19 @@ namespace osu.Server.Spectator.Database
+ 
+             DapperExtensions.InstallDateTimeOffsetMapper();
+ 
+-            openConnection = new MySqlConnection(
+-                $"Server={AppSettings.DatabaseHost};Port={AppSettings.DatabasePort};Database=osu;User ID={AppSettings.DatabaseUser};ConnectionTimeout=5;ConnectionReset=false;Pooling=true;Pipelining=false");
++            var config = new MySqlConnectionStringBuilder
++            {
++                Server = AppSettings.DatabaseHost,
++                Port = checked((uint)AppSettings.DatabasePort),
++                Database = "osu",
++                UserID = AppSettings.DatabaseUser,
++                Password = Environment.GetEnvironmentVariable("DUEL_DB_PASSWORD") ?? string.Empty,
++                ConnectionTimeout = 5,
++                ConnectionReset = false,
++                Pooling = true,
++                Pipelining = false
++            };
++            openConnection = new MySqlConnection(config.ConnectionString);
+ 
+             await openConnection.OpenAsync();
+ 
+diff --git a/osu.Server.Spectator/Database/IDatabaseAccess.cs b/osu.Server.Spectator/Database/IDatabaseAccess.cs
+index 863c7d4..5c7e95d 100644
+--- a/osu.Server.Spectator/Database/IDatabaseAccess.cs
++++ b/osu.Server.Spectator/Database/IDatabaseAccess.cs
+@@ -289,6 +289,8 @@ namespace osu.Server.Spectator.Database
+ 
+         Task<database_beatmap[]> GetMatchmakingGlobalPoolBeatmapsAsync(int rulesetId, int variant);
+ 
++        Task<database_beatmap[]> GetDuelDeckBeatmapsAsync(uint poolId, string source, int rulesetId, int variant);
++
+         Task<matchmaking_user_stats?> GetMatchmakingUserStatsAsync(int userId, uint poolId, bool withRank = false);
+ 
+         Task UpdateMatchmakingUserStatsAsync(matchmaking_user_stats stats);
+diff --git a/osu.Server.Spectator/Database/Models/database_beatmap.cs b/osu.Server.Spectator/Database/Models/database_beatmap.cs
+index 2cfaccf..a4bf804 100644
+--- a/osu.Server.Spectator/Database/Models/database_beatmap.cs
++++ b/osu.Server.Spectator/Database/Models/database_beatmap.cs
+@@ -12,6 +12,8 @@ namespace osu.Server.Spectator.Database.Models
+     public class database_beatmap
+     {
+         public int beatmap_id { get; set; }
++        public uint? ghost_total { get; set; }
++        public string? ghost_json { get; set; }
+         public int beatmapset_id { get; set; }
+         public string? checksum { get; set; }
+         public BeatmapOnlineStatus approved { get; set; }
+diff --git a/osu.Server.Spectator/Database/Models/matchmaking_pool.cs b/osu.Server.Spectator/Database/Models/matchmaking_pool.cs
+index 0d1a374..2e3318e 100644
+--- a/osu.Server.Spectator/Database/Models/matchmaking_pool.cs
++++ b/osu.Server.Spectator/Database/Models/matchmaking_pool.cs
+@@ -17,7 +17,15 @@ namespace osu.Server.Spectator.Database.Models
+         public string name { get; set; } = string.Empty;
+         public matchmaking_pool_type type { get; set; } = matchmaking_pool_type.quick_play;
+         public bool active { get; set; }
+-        public bool ranked { get; set; } = true; // Not yet databased.
++        // NULL keeps the upstream selector. Custom decks are always friendly matches.
++        public string? duel_deck { get; set; }
++        public bool IsGhost => duel_deck == "ghost";
++        private bool rated = true;
++        public bool ranked
++        {
++            get => rated && duel_deck == null;
++            set => rated = value;
++        }
+ 
+         /// <summary>
+         /// The number of players required for a match to be found.
+diff --git a/osu.Server.Spectator/Extensions/ServiceCollectionExtensions.cs b/osu.Server.Spectator/Extensions/ServiceCollectionExtensions.cs
+index f24b300..a7de83d 100644
+--- a/osu.Server.Spectator/Extensions/ServiceCollectionExtensions.cs
++++ b/osu.Server.Spectator/Extensions/ServiceCollectionExtensions.cs
+@@ -32,7 +32,7 @@ namespace osu.Server.Spectator.Extensions
+                                     .AddSingleton<MetadataBroadcaster>()
+                                     .AddSingleton<EntityStore<BufferedScore>>()
+                                     .AddSingleton<ScoreBuffer>()
+-                                    .AddSingleton<IScoreStorage, S3ScoreStorage>()
++                                    .AddSingleton<IScoreStorage, FileScoreStorage>()
+                                     .AddSingleton<ScoreUploader>()
+                                     .AddSingleton<IScoreProcessedSubscriber, ScoreProcessedSubscriber>()
+                                     .AddSingleton<BuildUserCountUpdater>()
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingBeatmapSelector.cs b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingBeatmapSelector.cs
+index d1c0ac7..30c20ec 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingBeatmapSelector.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingBeatmapSelector.cs
+@@ -6,11 +6,13 @@ using System.Collections.Concurrent;
+ using System.Collections.Generic;
+ using System.Linq;
+ using System.Threading.Tasks;
++using Newtonsoft.Json;
+ using OpenSkillSharp.Models;
+ using OpenSkillSharp.Rating;
+ using osu.Server.Spectator.Database;
+ using osu.Server.Spectator.Database.Models;
+ using osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Elo;
++using osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay;
+ 
+ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+ {
+@@ -24,6 +26,19 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+         private readonly matchmaking_pool pool;
+         private readonly ConcurrentDictionary<BeatmapLookupKey, matchmaking_pool_beatmap> beatmaps;
+         private readonly IDatabaseFactory dbFactory;
++        private readonly database_beatmap[]? customMaps;
++        internal IReadOnlyDictionary<int, database_beatmap> GhostScores { get; private set; } = new Dictionary<int, database_beatmap>();
++
++        public bool MatchesSource(matchmaking_pool current) =>
++            pool.duel_deck == current.duel_deck && pool.ruleset_id == current.ruleset_id && pool.variant_id == current.variant_id;
++
++        private MatchmakingBeatmapSelector(matchmaking_pool pool, database_beatmap[] maps, IDatabaseFactory dbFactory)
++            : this(pool, new Dictionary<BeatmapLookupKey, matchmaking_pool_beatmap>(), dbFactory)
++        {
++            customMaps = maps;
++            if (pool.IsGhost)
++                GhostScores = maps.ToDictionary(m => m.beatmap_id);
++        }
+ 
+         private readonly ConcurrentQueue<matchmaking_pool_beatmap> pendingUpdates = [];
+ 
+@@ -48,6 +63,34 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+         {
+             using (var db = dbFactory.GetInstance())
+             {
++                // This path must never merge DMR entries or the global FA pool into a custom deck.
++                if (pool.duel_deck != null)
++                {
++                    if (pool.type != matchmaking_pool_type.ranked_play || pool.lobby_size != 2 || pool.duel_deck is not ("ranked" or "list" or "ghost"))
++                        throw new InvalidOperationException($"Invalid custom duel configuration for pool {pool.id}.");
++
++                    var maps = await db.GetDuelDeckBeatmapsAsync(pool.id, pool.duel_deck, pool.ruleset_id, pool.variant_id);
++                    if (pool.IsGhost)
++                    {
++                        if (!pool.name.StartsWith("[Ghost] ", StringComparison.Ordinal))
++                            throw new InvalidOperationException("Missing ghost identification.");
++
++                        foreach (var map in maps)
++                        {
++                            var result = JsonConvert.DeserializeObject<osu.Game.Online.API.Requests.Responses.SoloScoreInfo>(map.ghost_json ?? "null");
++                            if (map.ghost_total is not (> 0 and <= 1000000) || result == null || !result.Passed ||
++                                result.BeatmapID != map.beatmap_id || result.RulesetID != map.playmode || result.TotalScore != map.ghost_total)
++                                throw new InvalidOperationException("Mismatched verified ghost score.");
++                        }
++                    }
++                    // Two opening hands plus one full redraw by both players.
++                    const int minimum = 4 * RankedPlayMatchController.PLAYER_HAND_SIZE;
++                    if (maps.Length < minimum)
++                        throw new InvalidOperationException($"Pool {pool.id} has {maps.Length} playable maps. At least {minimum} required.");
++
++                    return new MatchmakingBeatmapSelector(pool, maps, dbFactory);
++                }
++
+                 // Get all ranked beatmaps.
+                 Dictionary<int, matchmaking_pool_beatmap> globalBeatmaps =
+                     (await db.GetMatchmakingGlobalPoolBeatmapsAsync(pool.ruleset_id, pool.variant_id))
+@@ -89,7 +132,7 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+ 
+         public async Task AdjustRating(BeatmapLookupKey key, int[] playerScores, EloRating[] playerRatings)
+         {
+-            if (AppSettings.MatchmakingDebugBeatmaps)
++            if (customMaps != null || AppSettings.MatchmakingDebugBeatmaps)
+                 return;
+ 
+             // Always use the most-recent databased rating values.
+@@ -151,6 +194,9 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+         /// <param name="ratings">The lobby user ratings.</param>
+         public matchmaking_pool_beatmap[] GetAppropriateBeatmaps(int count, EloRating[] ratings)
+         {
++            if (customMaps != null)
++                return drawCustomDeck(customMaps, count);
++
+             if (AppSettings.MatchmakingDebugBeatmaps)
+             {
+                 return Enumerable.Range(1, count).Select(i => new matchmaking_pool_beatmap
+@@ -187,6 +233,32 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+             return maps.ToArray();
+         }
+ 
++        // Floyd's algorithm samples K distinct indices in O(K) space without mutating the shared pool.
++        // RankedPlayMatchController shuffles the result before dealing.
++        private matchmaking_pool_beatmap[] drawCustomDeck(database_beatmap[] maps, int count)
++        {
++            var result = new matchmaking_pool_beatmap[Math.Min(count, maps.Length)];
++            HashSet<int> indices = [];
++            int next = 0;
++            for (int i = maps.Length - result.Length; i < maps.Length; i++)
++            {
++                int index = Random.Shared.Next(i + 1);
++                if (!indices.Add(index))
++                    indices.Add(index = i);
++
++                var map = maps[index];
++                result[next++] = new matchmaking_pool_beatmap
++                {
++                    pool_id = pool.id,
++                    beatmap_id = map.beatmap_id,
++                    playmode = map.playmode,
++                    checksum = map.checksum,
++                    difficultyrating = map.difficultyrating,
++                };
++            }
++            return result;
++        }
++
+         private static IEnumerable<double> randomNumberSamples(int n, double mu, double sigma)
+         {
+             return Enumerable.Range(0, (int)Math.Ceiling((double)n / 2))
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingQueue.cs b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingQueue.cs
+index cdb2ec9..07356fc 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingQueue.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingQueue.cs
+@@ -286,10 +286,10 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+             {
+                 foreach (MatchmakingQueueUser[] users in matchUsers())
+                 {
+-                    if (users.Length < Pool.lobby_size)
++                    if (users.Length < (Pool.IsGhost ? 1 : Pool.lobby_size))
+                         break;
+ 
+-                    MatchmakingQueueGroup group = new MatchmakingQueueGroup($"matchmaking-{nextGroupId++}", users);
++                    MatchmakingQueueGroup group = new MatchmakingQueueGroup($"matchmaking-{Pool.id}-{nextGroupId++}-{Guid.NewGuid():N}", users);
+ 
+                     foreach (var user in users)
+                     {
+@@ -388,6 +388,10 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+                                                                         .OrderBy(u => u.Rating.Mu)
+                                                                         .ToList();
+ 
++            // Every ghost invitation has exactly one connection, even with concurrent joiners.
++            if (Pool.IsGhost)
++                return availableUsers.Select(user => new[] { user }).ToArray();
++
+             if (availableUsers.Count < Pool.lobby_size)
+                 return [];
+ 
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingQueueBackgroundService.cs b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingQueueBackgroundService.cs
+index 6e3a9cd..f18219e 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingQueueBackgroundService.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/Queue/MatchmakingQueueBackgroundService.cs
+@@ -164,6 +164,12 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+                 if (!pool.active)
+                     throw new InvalidStateException("The selected matchmaking pool is no longer active.");
+ 
++                if (pool.duel_deck != null)
++                    await getSelector(pool);
++
++                if (pool.IsGhost && state.UserId == AppSettings.BanchoBotUserId)
++                    throw new InvalidStateException("Reserved local ghost identity.");
++
+                 MatchmakingQueue queue = poolQueues.GetOrAdd(poolId, _ => new MatchmakingQueue(pool));
+                 await processBundle(queue.Add(await createUserAsync(state, pool)));
+             }
+@@ -197,6 +203,8 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+             using (var db = databaseFactory.GetInstance())
+             {
+                 matchmaking_pool pool = await db.GetMatchmakingPoolAsync((uint)request.PoolId) ?? throw new InvalidStateException($"Pool not found: {request.PoolId}");
++                if (pool.IsGhost)
++                    throw new InvalidStateException("Choose the ghost pool from matchmaking to play alone.");
+                 pool.lobby_size = 2;
+                 pool.rating_search_radius = int.MaxValue;
+                 pool.rating_search_radius_max = int.MaxValue;
+@@ -205,6 +213,9 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+                 if (!pool.active)
+                     throw new InvalidStateException("The selected matchmaking pool is no longer active.");
+ 
++                if (pool.duel_deck != null)
++                    await getSelector(pool);
++
+                 MatchmakingQueue queue = new MatchmakingQueue(pool)
+                 {
+                     SearchTimeout = TimeSpan.FromMinutes(5),
+@@ -402,6 +413,18 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+             }
+         }
+ 
++        private async Task<MatchmakingBeatmapSelector> getSelector(matchmaking_pool pool)
++        {
++            // Re-check snapshots at queue entry and room creation. Pin a single set for the match.
++            if (pool.IsGhost)
++                return await MatchmakingBeatmapSelector.Initialise(pool, databaseFactory);
++
++            if (poolSelectors.TryGetValue(pool.id, out var cached) && cached.MatchesSource(pool))
++                return cached;
++
++            return poolSelectors[pool.id] = await MatchmakingBeatmapSelector.Initialise(pool, databaseFactory);
++        }
++
+         private async Task processBundle(MatchmakingQueueUpdateBundle bundle)
+         {
+             if (bundle.Queue.Pool.ranked)
+@@ -461,6 +484,12 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+                 switch (bundle.Queue.Pool.type)
+                 {
+                     case matchmaking_pool_type.ranked_play:
++                        if (bundle.Queue.Pool.IsGhost)
++                        {
++                            roomName = bundle.Queue.Pool.name;
++                            break;
++                        }
++
+                         string userName1;
+                         string userName2;
+ 
+@@ -478,6 +507,7 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+                         break;
+                 }
+ 
++                var beatmapSelector = await getSelector(bundle.Queue.Pool);
+                 string roomPassword = Guid.NewGuid().ToString();
+ 
+                 long roomId = await sharedInterop.CreateRoomAsync(AppSettings.BanchoBotUserId, new MultiplayerRoom(0)
+@@ -490,9 +520,6 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+                     }
+                 });
+ 
+-                if (!poolSelectors.TryGetValue(bundle.Queue.Pool.id, out MatchmakingBeatmapSelector? beatmapSelector))
+-                    poolSelectors[bundle.Queue.Pool.id] = beatmapSelector = await MatchmakingBeatmapSelector.Initialise(bundle.Queue.Pool, databaseFactory);
+-
+                 // Initialise the room and users
+                 using (var roomUsage = await rooms.GetForUse(roomId, true))
+                 {
+@@ -518,6 +545,9 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.Queue
+ 
+         private async Task<MatchmakingQueueUser> createUserAsync(MultiplayerClientState state, matchmaking_pool pool)
+         {
++            if (pool.duel_deck != null)
++                return new MatchmakingQueueUser(state.ConnectionId) { UserId = state.UserId, Rating = new EloRating() };
++
+             using (var db = databaseFactory.GetInstance())
+             {
+                 matchmaking_user_stats? stats = await db.GetMatchmakingUserStatsAsync(state.UserId, pool.id);
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/RankedPlayMatchController.cs b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/RankedPlayMatchController.cs
+index 17f0b1f..66f26bf 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/RankedPlayMatchController.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/RankedPlayMatchController.cs
+@@ -31,6 +31,10 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay
+         public IMatchmakingQueueBackgroundService MatchmakingService { get; private set; } = null!;
+         public matchmaking_pool Pool { get; private set; } = null!;
+         public bool Ranked { get; private set; }
++        public int? GhostId => Pool?.IsGhost == true ? AppSettings.BanchoBotUserId : null;
++        public int ConnectionCount => State.Users.Count - (GhostId.HasValue ? 1 : 0);
++        private readonly Dictionary<int, database_beatmap> ghostScores = [];
++        public database_beatmap CurrentGhostScore => ghostScores[CurrentItem.BeatmapID];
+ 
+         public readonly ServerMultiplayerRoom Room;
+         public readonly IDatabaseFactory DbFactory;
+@@ -100,6 +104,15 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay
+             Pool = pool;
+             Ranked = pool.ranked;
+ 
++            // A virtual hand in the match state only. No connection, player inputs or score submissions.
++            if (GhostId is int ghostId)
++            {
++                if (users.Length != 1 || users[0].UserId == ghostId)
++                    throw new InvalidOperationException("A ghost match requires one human player.");
++
++                users = [users[0], new MatchmakingQueueUser("ghost") { UserId = ghostId, Rating = users[0].Rating }];
++            }
++
+             // Build the deck.
+             matchmaking_pool_beatmap[] beatmaps = beatmapSelector.GetAppropriateBeatmaps(DECK_SIZE, users.Select(u => u.Rating).ToArray());
+             Random.Shared.Shuffle(beatmaps);
+@@ -107,6 +120,8 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay
+             foreach (var beatmap in beatmaps)
+             {
+                 var card = new RankedPlayCardItem();
++                if (GhostId.HasValue)
++                    ghostScores.Add(beatmap.beatmap_id, beatmapSelector.GhostScores[beatmap.beatmap_id]);
+                 cardToEffectMap[card] = beatmap.ToPlaylistItem();
+                 deck.Add(card);
+             }
+@@ -142,7 +157,7 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay
+ 
+         Task<bool> IMatchController.UserCanJoin(int userId)
+         {
+-            return Task.FromResult(State.Users.ContainsKey(userId));
++            return Task.FromResult(userId != GhostId && State.Users.ContainsKey(userId));
+         }
+ 
+         Task IMatchController.HandleSettingsChanged()
+@@ -264,7 +279,8 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay
+             {
+                 State.Users[userId].Hand.Add(card);
+                 await EventDispatcher.PostRankedPlayCardAdded(Room.RoomID, userId, card);
+-                await EventDispatcher.PostRankedPlayCardRevealed(userId, card, cardToEffectMap[card]);
++                if (userId != GhostId)
++                    await EventDispatcher.PostRankedPlayCardRevealed(userId, card, cardToEffectMap[card]);
+             }
+ 
+             await EventDispatcher.PostMatchRoomStateChangedAsync(Room);
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/CardDiscardStage.cs b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/CardDiscardStage.cs
+index 7b78fb9..d626f66 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/CardDiscardStage.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/CardDiscardStage.cs
+@@ -44,7 +44,7 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay.Stages
+             await Controller.AddCards(user.UserID, cards.Length);
+ 
+             // When both users have finished discarding their cards, wait for animations to complete before transitioning the stage.
+-            if (userCardsDiscarded.Count == State.Users.Count)
++            if (userCardsDiscarded.Count == Controller.ConnectionCount)
+                 await FinishWithCountdown(TimeSpan.FromSeconds(3));
+         }
+     }
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/CardPlayStage.cs b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/CardPlayStage.cs
+index 8d65023..96c13f7 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/CardPlayStage.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/CardPlayStage.cs
+@@ -19,7 +19,8 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay.Stages
+         }
+ 
+         protected override RankedPlayStage Stage => RankedPlayStage.CardPlay;
+-        protected override TimeSpan Duration => TimeSpan.FromSeconds(45);
++        // The normal timeout selection takes the first card in the shuffled hand.
++        protected override TimeSpan Duration => TimeSpan.FromSeconds(Controller.GhostId == State.ActiveUserId ? 3 : 45);
+ 
+         private RankedPlayCardItem? playedCard;
+         private RankedPlayCardItem? lastSelectedCard;
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/ResultsStage.cs b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/ResultsStage.cs
+index 0ff4f0e..666d778 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/ResultsStage.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/ResultsStage.cs
+@@ -50,7 +50,14 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay.Stages
+                     {
+                         retrievedScores = (await db.GetAllScoresForPlaylistItem(Room.Settings.PlaylistItemId)).ToArray();
+ 
+-                        if (retrievedScores.Length == State.Users.Count)
++                        if (Controller.GhostId is int ghostId)
++                        {
++                            retrievedScores = retrievedScores
++                                              .Where(s => s.user_id != ghostId && State.Users.ContainsKey((int)s.user_id))
++                                              .OrderByDescending(s => s.total_score).Take(1).ToArray();
++                        }
++
++                        if (retrievedScores.Length == Controller.ConnectionCount)
+                             break;
+ 
+                         await Task.Delay(1000, CancellationToken.None);
+@@ -60,6 +67,9 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay.Stages
+                 }
+             }
+ 
++            if (Controller.GhostId is int ghost)
++                scores.Add(new SoloScore { user_id = (uint)ghost, total_score = Controller.CurrentGhostScore.ghost_total!.Value });
++
+             foreach ((int userId, RankedPlayUserInfo info) in State.Users)
+             {
+                 // Add dummy scores for all users that did not play the map.
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/WaitForJoinStage.cs b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/WaitForJoinStage.cs
+index 3e93e36..42f1464 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/WaitForJoinStage.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/Matchmaking/RankedPlay/Stages/WaitForJoinStage.cs
+@@ -25,7 +25,7 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay.Stages
+ 
+         protected override async Task Finish()
+         {
+-            if (Room.Users.Count == State.Users.Count)
++            if (Room.Users.Count == Controller.ConnectionCount)
+                 await Controller.GotoStage(RankedPlayStage.RoundWarmup);
+             else
+                 await Controller.GotoStage(RankedPlayStage.Ended);
+@@ -36,7 +36,10 @@ namespace osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay.Stages
+             // Populate the user's initial hand.
+             await Controller.AddCards(user.UserID, RankedPlayMatchController.PLAYER_HAND_SIZE);
+ 
+-            if (Room.Users.Count == State.Users.Count)
++            if (Controller.GhostId is int ghostId)
++                await Controller.AddCards(ghostId, RankedPlayMatchController.PLAYER_HAND_SIZE);
++
++            if (Room.Users.Count == Controller.ConnectionCount)
+                 await Finish();
+         }
+ 
+diff --git a/osu.Server.Spectator/Hubs/Multiplayer/MultiplayerHub_RankedPlay.cs b/osu.Server.Spectator/Hubs/Multiplayer/MultiplayerHub_RankedPlay.cs
+index 14535f8..9c65def 100644
+--- a/osu.Server.Spectator/Hubs/Multiplayer/MultiplayerHub_RankedPlay.cs
++++ b/osu.Server.Spectator/Hubs/Multiplayer/MultiplayerHub_RankedPlay.cs
+@@ -6,11 +6,25 @@ using System.Threading.Tasks;
+ using osu.Game.Online.Multiplayer.MatchTypes.RankedPlay;
+ using osu.Game.Online.RankedPlay;
+ using osu.Server.Spectator.Extensions;
++using osu.Server.Spectator.Hubs.Multiplayer.Matchmaking.RankedPlay;
+ 
+ namespace osu.Server.Spectator.Hubs.Multiplayer
+ {
+     public partial class MultiplayerHub : IRankedPlayServer
+     {
++        // Only the current result is visible. The private replay and future cards never leave the service.
++        public async Task<string> DuelGhostResult(long playlistItemId)
++        {
++            using var userUsage = await GetOrCreateLocalUserState();
++            using var roomUsage = await getLocalUserRoom(userUsage.Item!);
++            if (roomUsage.Item?.MatchController is not RankedPlayMatchController controller ||
++                controller.GhostId == null || controller.State.Stage != RankedPlayStage.Results ||
++                controller.CurrentItem.ID != playlistItemId)
++                throw new InvalidOperationException("No matching ghost result.");
++
++            return controller.CurrentGhostScore.ghost_json!;
++        }
++
+         public async Task DiscardCards(RankedPlayCardItem[] cards)
+         {
+             using (var userUsage = await GetOrCreateLocalUserState())
+diff --git a/osu.Server.Spectator/Program.cs b/osu.Server.Spectator/Program.cs
+index ba01ffb..730782c 100644
+--- a/osu.Server.Spectator/Program.cs
++++ b/osu.Server.Spectator/Program.cs
+@@ -45,8 +45,7 @@ namespace osu.Server.Spectator
+                                o.AddExceptionFilterForType<UnsupportedRulesetException>();
+                                o.AddExceptionFilterForType<UserAlreadyInRoomException>();
+                                o.TracesSampleRate = 0;
+-                               o.Dsn = AppSettings.SentryDsn ?? throw new InvalidOperationException("SENTRY_DSN environment variable not set. "
+-                                                                                                    + "Please set the value of this variable to a valid Sentry DSN to use for logging events.");
++                               o.Dsn = AppSettings.SentryDsn ?? string.Empty;
+                                // TODO: set release name
+                            });
+ #endif
+@@ -57,7 +56,8 @@ namespace osu.Server.Spectator
+                            webBuilder.UseStartup<Startup>();
+ #endif
+ 
+-                           webBuilder.UseUrls(urls: [$"http://*:{AppSettings.ServerPort}"]);
++                           var host = Environment.GetEnvironmentVariable("DUEL_BIND") ?? "127.0.0.1";
++                           webBuilder.UseUrls(urls: [$"http://{host}:{AppSettings.ServerPort}"]);
+                        });
+         }
+     }

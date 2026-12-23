@@ -1,0 +1,19 @@
+<Project>
+  <!-- Retain the development build semantics used by the isolated preview, but keep
+       source, symbol and caller file paths independent of the build machine. -->
+  <PropertyGroup>
+    <PathMap>$(MSBuildProjectDirectory)=/_/$(MSBuildProjectName),$(NuGetPackageRoot)=/_/packages/</PathMap>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <Target Name="FilterPrivateCompilerPaths" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun">
+    <ItemGroup>
+      <CompilerVisibleProperty Remove="ProjectDir" />
+    </ItemGroup>
+  </Target>
+  <Target Name="RemovePrivateBuildPath" AfterTargets="WriteSentryAttributes" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Compile Remove="$(IntermediateOutputPath)Sentry.Attributes.cs" />
+    </ItemGroup>
+  </Target>
+</Project>

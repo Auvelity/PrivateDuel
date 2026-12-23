@@ -1,0 +1,14 @@
+{
+  "DUEL_PUBLIC_KEY": "",
+  "DUEL_CLIENT_ID": "",
+  "SHARED_INTEROP_DOMAIN": "http://127.0.0.1:8080",
+  "SHARED_INTEROP_SECRET": "",
+  "DUEL_BIND": "127.0.0.1",
+  "SERVER_PORT": "8081",
+  "REDIS_HOST": "127.0.0.1:6379",
+  "DB_HOST": "127.0.0.1",
+  "DB_PORT": "3306",
+  "DB_USER": "osuweb",
+  "DUEL_DB_PASSWORD": "",
+  "BANCHO_BOT_USER_ID": "3"
+}
