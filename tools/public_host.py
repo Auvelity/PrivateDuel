@@ -20,10 +20,13 @@ from urllib.request import Request, build_opener, getproxies, proxy_bypass
 VERSION = "2026.12.2"
 DIGEST = "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264"
 BINARY = "cloudflared-windows-amd64.exe"
+if sys.platform == "linux":
+    BINARY = "cloudflared-linux-amd64"
+    DIGEST = "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
 
 def provisioning_channel(events, done):
-    """Use the existing Windows HTTPS route for the single anonymous Quick Tunnel request.
+    """Use the configured HTTPS route for the single anonymous Quick Tunnel request.
 
     cloudflared's provisioning client uses a custom HTTP transport with no system proxy.
     Its quick-service flag accepts a base URL. Never forward arbitrary paths, bodies or credentials.
@@ -166,8 +169,10 @@ def cloudflared(home, stop=None):
             pending.replace(path)
     if hashlib.sha256(path.read_bytes()).hexdigest() != DIGEST:
         raise RuntimeError("cloudflared 与指定发行版不匹配，未启动。")
+    if sys.platform == "linux":
+        path.chmod(0o700)
     if any((Path.home()/".cloudflared"/name).exists() for name in ("config.yml","config.yaml")):
-        raise RuntimeError("检测到已有 cloudflared 配置，未改动它。请使用局域网入口或独立 Windows 用户。")
+        raise RuntimeError("检测到已有 cloudflared 配置，未改动它。请使用局域网入口或独立系统用户。")
     return path
 
 
@@ -187,7 +192,7 @@ def client_host(root):
     if os.environ.get("DUEL_GUEST") == "1":
         home = root / "room"
         server = home / "LanDuel.dll"
-        dotnet, env = root / "runtime/dotnet.exe", os.environ.copy()
+        dotnet, env = root / "runtime" / ("dotnet.exe" if os.name == "nt" else "dotnet"), os.environ.copy()
     else:
         from duel import BASE, DOTNET, ENV, invite_server
         home, server, dotnet, env = BASE, invite_server(), DOTNET, ENV
@@ -197,8 +202,8 @@ def client_host(root):
 
 def host(home, server, dotnet, env, stop=None):
     from .official_auth import application
-    if os.name != "nt":
-        raise RuntimeError("此临时开服入口用于 Windows。")
+    if os.name != "nt" and sys.platform != "linux":
+        raise RuntimeError("此临时开服入口支持 Windows 和 Linux。")
     try:
         binary = cloudflared(home, stop)
     except (RuntimeError, OSError):
@@ -226,15 +231,16 @@ def host(home, server, dotnet, env, stop=None):
         if stop:
             print("ROOM error " + detail, flush=True)
         raise RuntimeError(f"临时公网连接失败（{detail}）。详情见 preview/room-status.log。")
-    job = KillOnClose()
+    job = KillOnClose() if os.name == "nt" else None
     processes = []
-    safe = {k:v for k,v in env.items() if not k.upper().startswith(("DUEL_", "TUNNEL_", "CLOUDFLARE_", "CF_", "ASPNETCORE_", "KESTREL__", "OSU_", "OAUTH_"))}
+    safe = {k:v for k,v in env.items() if not k.upper().startswith(("DUEL_", "PRIVATE_DUEL_", "TUNNEL_", "CLOUDFLARE_", "CF_", "ASPNETCORE_", "KESTREL__", "OSU_", "OAUTH_"))}
     def start(label, args, cwd, variables, config=None):
         child = subprocess.Popen(args, cwd=cwd, env=variables, stdin=subprocess.PIPE if label == "service" else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace",
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
+                                 creationflags=subprocess.CREATE_NO_WINDOW if job else 0)
         processes.append(child)
-        job.add(child)
+        if job:
+            job.add(child)
         if config:
             child.stdin.write(json.dumps(config) + "\n")
             child.stdin.flush()
@@ -319,7 +325,14 @@ def host(home, server, dotnet, env, stop=None):
         print("\n正在关闭临时房间 …")
     finally:
         provision_done.set()
-        job.close()
+        if job:
+            job.close()
+        else:
+            for child in reversed(processes):
+                if child.poll() is None:
+                    child.terminate()
         for child in reversed(processes):
             try: child.wait(timeout=3)
-            except subprocess.TimeoutExpired: child.kill()
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()

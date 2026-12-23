@@ -10,6 +10,12 @@ import tempfile
 
 
 def installations():
+    if os.name != "nt":
+        yield Path.home() / "osu!"
+        wine = Path(os.getenv("WINEPREFIX", Path.home() / ".wine")) / "drive_c"
+        yield wine / "osu!"
+        yield wine / "users" / os.environ.get("USER", "") / "AppData/Local/osu!"
+        return
     if os.name == "nt":
         import winreg
         for association in ("osustable.File.osz", "osu!"):
@@ -30,7 +36,7 @@ def installations():
 
 def locate(folder):
     custom = folder / "stable-path.txt"
-    paths = [Path(custom.read_text("utf-8-sig").strip().strip('"'))] if custom.is_file() else []
+    paths = [Path(custom.read_text("utf-8-sig").strip().strip('"')).expanduser()] if custom.is_file() else []
     for root in [*paths, *installations()]:
         if root.name.lower() == "osu!.exe":
             root = root.parent
@@ -38,7 +44,7 @@ def locate(folder):
         if not root.is_absolute() or not db.is_file():
             continue
         songs = root / "Songs"
-        cfg = root / ("osu!." + os.environ.get("USERNAME", "") + ".cfg")
+        cfg = root / ("osu!." + os.environ.get("USERNAME", os.environ.get("USER", "")) + ".cfg")
         if cfg.is_file():
             with cfg.open(encoding="utf-8-sig", errors="replace") as source:
                 for line in source:

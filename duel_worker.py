@@ -1,4 +1,4 @@
-"""Private Duel UI helper shared by the host and the separate Windows guest distribution."""
+"""Private Duel UI helper shared by the host and portable clients."""
 import argparse
 import json
 import os
@@ -16,7 +16,8 @@ def guest_replay(path):
     game = ROOT / "game"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DUEL_", "OSU_"))}
     env["DOTNET_PROCESSOR_COUNT"] = "2"
-    subprocess.run([ROOT / "runtime/dotnet.exe", game / "ReplayIndex.dll", ROOT / "preview", path],
+    runtime = ROOT / "runtime" / ("dotnet.exe" if os.name == "nt" else "dotnet")
+    subprocess.run([runtime, game / "ReplayIndex.dll", ROOT / "preview", path],
                    check=True, cwd=game, env=env)
 
 
@@ -65,7 +66,7 @@ def main():
                 official_auth.login(status)
             status("授权成功，回放下载受官网限额约束")
         elif args.action == "forget":
-            official_auth.CACHE.unlink(missing_ok=True)
+            official_auth.forget()
             status("已删除本机的短期授权")
         elif args.action == "board":
             from tools.target_board import boards

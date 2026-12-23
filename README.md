@@ -2,13 +2,13 @@
 
 Private Duel 是基于 [osu!lazer](https://github.com/ppy/osu) 的 osu!mania 对战客户端。沿用 Ranked Play 的抽牌、选歌和结算界面，牌库由本机安装的谱面组成。支持 **4K、6K、7K**，可以和另一名玩家联机，也可以单人挑战排行榜、指定分数或历史回放。
 
-**Windows x64** · [v0.1.0-beta.3](https://github.com/Auvelity/PrivateDuel/releases/tag/v0.1.0-beta.3) · 非官方预发布版
+**Windows x64 · Linux x86_64** · [v0.1.0-beta.3](https://github.com/Auvelity/PrivateDuel/releases/tag/v0.1.0-beta.3) · 非官方预发布版
 
-[下载安装包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-Setup.exe) · [下载便携版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-win-x64.zip) · [更新日志和校验值](https://github.com/Auvelity/PrivateDuel/releases/tag/v0.1.0-beta.3) · [完整玩家指南](LAN.md)
+[Windows 安装包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-Setup.exe) · [Windows 便携版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-win-x64.zip) · [Linux 使用说明](LINUX.md) · [更新日志和校验值](https://github.com/Auvelity/PrivateDuel/releases/tag/v0.1.0-beta.3) · [完整玩家指南](LAN.md)
 
 ## 如何游玩
 
-1. **安装客户端。** 运行 `PrivateDuel-Setup.exe`，选择安装位置。使用便携版时，完整解压 `PrivateDuel-win-x64.zip`，双击里面的 `Private Duel.cmd`。
+1. **安装客户端。** Windows 用户运行 `PrivateDuel-Setup.exe` 选择安装位置，或完整解压 `PrivateDuel-win-x64.zip`，双击里面的 `Private Duel.cmd`。Linux 用户解压 `PrivateDuel-linux-x64.tar.gz`，进入 `PrivateDuel` 目录运行 `./PrivateDuel.sh`。两个平台使用相同的房间码。
 2. **导入曲库。** 首次启动会自动查找 stable 和 lazer 里的谱面。只安装其中一个版本也可以。使用自定义歌曲目录或搬迁过 lazer 数据时，参见[曲库设置](LAN.md#安装与曲库)。
 3. **调整手感。** 在 **外观** 中选择皮肤和下落流速。安装时可以一并导入正式版 lazer 的设置和 4K、6K、7K 键位。
 4. **选择模式和图池。** 在主菜单选择 **本机挑战**、**Ghost** 或 **真人匹配**。左侧可以切换键数、Mod 和谱面分类。每个模式需要的谱面数量见下表。
@@ -95,6 +95,7 @@ Private Duel 是基于 [osu!lazer](https://github.com/ppy/osu) 的 osu!mania 对
 ## 安装、设置与升级
 
 - **安装版**　可以自定义安装路径和 lazer 数据目录。安装完成后从桌面或开始菜单启动。首次缺少游戏资源时，启动器会从 NuGet 下载并校验约 113 MiB 的文件。当前安装包尚未签名。
+- **Linux 便携版**　需要 x86_64、glibc 和 Python 3.10 或更高版本。启动器会查找 AppImage 和 Flatpak 版 lazer 的数据目录。使用 `./PrivateDuel.sh --check` 检查曲库，使用 `./PrivateDuel.sh --import-settings` 导入偏好并启动。详见 [Linux 使用说明](LINUX.md)。
 - **外观和键位**　支持导入 `.osk`，下落流速可在 1.0–40.0 之间以 0.1 为单位调整。选牌预览和实际游玩使用相同流速与方向。已安装的客户端可以重新[导入正式版设置](LAN.md#皮肤和键位)。
 - **版本升级**　退出旧客户端，关闭手动开启的房间服务。安装版运行新版安装器，便携版完整解压到新目录。联机前可以在主菜单底部核对版本号。
 - **官网账号**　在浏览器的 `osu.ppy.sh` 页面完成授权后，可以使用官网昵称和头像。授权服务由维护者手动开启。服务离线期间，已有授权在到期前仍可使用。详见[授权和账号设置](LAN.md#官网授权)。
@@ -107,7 +108,7 @@ Private Duel 与正式版使用独立的游戏资料。安装包不附带玩家�
 
 ## 从源码构建
 
-源码使用 Windows x64、Python 3.10 或更高版本、Git、curl、.NET 10 SDK 和 .NET Framework 4.8。`duel.py` 会按固定的上游提交准备工作目录并应用补丁。
+Linux 版的编译、打包及运行时校验见 [Linux 构建流程](BUILD.md#linux-便携版)。以下为 Windows 开发环境使用的命令，需要 Windows x64、Python 3.10 或更高版本、Git、curl、.NET 10 SDK 和 .NET Framework 4.8。`duel.py` 会按固定的上游提交准备工作目录并应用补丁。
 
 ```powershell
 $env:DUEL_HOME = Join-Path (Get-Location) '.work'

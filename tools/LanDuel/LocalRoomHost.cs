@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-// This channel is separate from the public origin and only accessible to the hosting Windows user.
+// Named pipes are local to the hosting user (Unix sockets on Linux).
 // The game uses the owner key over loopback. In contrast, a shared invite contains a single room key.
 internal static class LocalRoomHost
 {
@@ -14,7 +14,7 @@ internal static class LocalRoomHost
 
     internal static async Task Listen(bool internet, string bind, CancellationToken stop)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         // Advertise the pipe as soon as the port is bound, including while a manual tunnel starts.
         Task<string?> route = internet ? Task.Run(() => Console.ReadLine()) : Task.FromResult<string?>(bind);
         while (!stop.IsCancellationRequested)

@@ -1,4 +1,4 @@
-// Offline Windows launcher. Index stable songs and a temporary copy of the guest's local lazer catalog.
+// Portable launcher. Index stable songs and a temporary copy of the guest's local lazer catalog.
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -11,7 +11,10 @@ Console.OutputEncoding = Encoding.UTF8;
 var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
 var profile = Path.Combine(root, "preview");
 var game = Path.Combine(root, "game");
-var dotnet = Path.Combine(root, "runtime", "dotnet.exe");
+bool linux = OperatingSystem.IsLinux();
+var dotnet = Path.Combine(root, "runtime", linux ? "dotnet" : "dotnet.exe");
+var python = linux ? Environment.GetEnvironmentVariable("PRIVATE_DUEL_PYTHON") ?? "/usr/bin/python3"
+                   : Path.Combine(root, "python", "python.exe");
 var catalog = Path.Combine(root, "catalog", "Catalog.dll");
 var index = Path.Combine(profile, "mania.zip");
 var location = Path.Combine(profile, "files-location.txt");
@@ -29,8 +32,22 @@ try
     bool settingsOnly = args.Contains("--settings-only");
     bool import = settingsOnly || args.Contains("--import-settings");
     int folderIndex = Array.IndexOf(args, "--lazer-dir");
+    if (folderIndex >= 0 && (folderIndex + 1 >= args.Length || args[folderIndex + 1].StartsWith("--")))
+        throw new InvalidDataException("--lazer-dir 后需填写正式版 lazer 数据目录。");
     string source = folderIndex < 0 ? LazerLocation.Find(profile)
         : Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[folderIndex + 1]));
+    if (folderIndex >= 0 && File.Exists(source) && Path.GetFileName(source) == "client.realm")
+        source = Path.GetDirectoryName(source)!;
+    if (args.Contains("--check"))
+    {
+        Console.WriteLine($"lazer 数据目录  {source}");
+        Console.WriteLine($"曲库  {(LazerLocation.HasLibrary(source) ? "已找到" : "未找到，可用 --lazer-dir 指定")}");
+        Console.WriteLine($"已建索引  {File.Exists(index)}");
+        Console.WriteLine($"Python  {python}");
+        return 0;
+    }
+    if (linux && folderIndex >= 0 && !LazerLocation.HasLibrary(source) && !settingsOnly)
+        throw new InvalidDataException("指定的 lazer 数据目录需要有 client.realm、online.db 和 files。");
     if (import && !LazerLocation.HasSettings(source))
         throw new InvalidDataException("未找到正式版配置。请选择含 client.realm 和 game.ini 的 lazer 数据文件夹。");
     if (settingsOnly)
@@ -46,25 +63,28 @@ try
     }
     bool haveStable = await ReadStable();
     string db = Path.Combine(source, "client.realm");
-    bool haveLazer = File.Exists(db) && File.Exists(Path.Combine(Path.GetDirectoryName(db)!, "online.db"));
+    bool haveLazer = LazerLocation.HasLibrary(source);
     bool changed = folderIndex >= 0 && File.Exists(location) &&
-        !File.ReadAllText(location).Trim().Equals(Path.Combine(source, "files"), StringComparison.OrdinalIgnoreCase);
+        !File.ReadAllText(location).Trim().Equals(Path.Combine(source, "files"), linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
     if ((haveLazer || !haveStable || args.Contains("--reindex")) &&
         (!File.Exists(index) || !File.Exists(location) || args.Contains("--reindex") || changed))
     {
         Console.WriteLine("首次准备时请先关闭正式版 lazer。只读取本机谱面，设置和账号保持独立。");
-        if (!prepare && (args.Contains("--reindex") || !haveLazer))
+        if (!prepare && (args.Contains("--reindex") || !haveLazer) && (!linux || folderIndex < 0 && !Console.IsInputRedirected))
         {
             Console.WriteLine($"默认位置   {db}");
             Console.WriteLine(haveStable && !haveLazer
                 ? "可输入自己的 lazer 数据文件夹或 client.realm 的完整路径。直接回车只使用 stable 曲库。"
                 : "输入自己的 lazer 数据文件夹或 client.realm 的完整路径，直接回车使用默认位置。");
-            string path = (Console.ReadLine() ?? "").Trim().Trim('"');
+            string path = (Console.ReadLine() ?? "").Trim().Trim('"', '\'');
+            if (linux && path.StartsWith("~/", StringComparison.Ordinal))
+                path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[2..]);
             if (path.Length > 0) db = Path.GetFullPath(Directory.Exists(path) ? Path.Combine(path, "client.realm") : path);
+            source = Path.GetDirectoryName(db)!;
         }
         try { if (File.Exists(db) || !haveStable && !prepare) await Index(db, haveStable); }
-        catch (Exception) when (haveStable) { Console.WriteLine("暂时无法读取 lazer，本次仍可使用 stable 曲库。"); }
-        catch (InvalidDataException e) when (prepare) { Console.WriteLine($"曲库待准备。{e.Message}"); }
+        catch (Exception) when (haveStable && (!linux || folderIndex < 0)) { Console.WriteLine("暂时无法读取 lazer，本次仍可使用 stable 曲库。"); }
+        catch (InvalidDataException e) when (prepare && !linux) { Console.WriteLine($"曲库待准备。{e.Message}"); }
     }
 
     if (import)
@@ -74,18 +94,30 @@ try
     }
     if (prepare)
     {
-        if (!File.Exists(index) && !haveStable) Console.WriteLine("曲库待准备。请先安装 mania 谱面，随后使用 Reindex.cmd。");
+        if (!File.Exists(index) && !haveStable)
+        {
+            if (linux) throw new InvalidDataException("未检测到可用曲库，请用 ./PrivateDuel.sh --lazer-dir 路径 指定。");
+            Console.WriteLine("曲库待准备。请先安装 mania 谱面，随后使用 Reindex.cmd。");
+        }
         return 0;
     }
     await ResolveDependency();
     Environment.SetEnvironmentVariable("DUEL_PREVIEW", profile);
     Environment.SetEnvironmentVariable("DUEL_GUEST", "1");
     Environment.SetEnvironmentVariable("DUEL_GHOST_TOOL", Path.Combine(root, "duel_worker.py"));
-    Environment.SetEnvironmentVariable("DUEL_GHOST_PYTHON", Path.Combine(root, "python", "python.exe"));
+    Environment.SetEnvironmentVariable("DUEL_GHOST_PYTHON", python);
     Console.WriteLine("正在启动 Private Duel。进入「真人匹配」，直接创建房间或粘贴朋友的房间码加入。");
-    var client = new ProcessStartInfo(Path.Combine(game, "osu!.exe")) { WorkingDirectory = game, UseShellExecute = false };
+    var client = new ProcessStartInfo(linux ? dotnet : Path.Combine(game, "osu!.exe")) { WorkingDirectory = game, UseShellExecute = false };
+    if (linux) client.ArgumentList.Add(Path.Combine(game, "osu!.dll"));
     client.ArgumentList.Add("--debug-client-id=4");
     using var started = Process.Start(client) ?? throw new InvalidOperationException("启动客户端失败。");
+    if (linux)
+    {
+        await started.WaitForExitAsync();
+        if (started.ExitCode != 0)
+            Console.Error.WriteLine($"客户端退出码 {started.ExitCode}，日志目录 {Path.Combine(profile, "profile", "logs")}");
+        return started.ExitCode;
+    }
     if (started.WaitForExit(10000) && started.ExitCode != 0)
         throw new InvalidOperationException($"客户端在启动时退出 (0x{started.ExitCode:X8})。请核查 {Path.Combine(profile, "profile", "logs")} 中最新的 runtime.log。如没有新日志，请检查 Windows 应用程序事件记录。");
     return 0;
@@ -100,7 +132,7 @@ async Task<bool> ReadStable()
 {
     try
     {
-        var info = new ProcessStartInfo(Path.Combine(root, "python", "python.exe")) { WorkingDirectory = root, UseShellExecute = false };
+        var info = new ProcessStartInfo(python) { WorkingDirectory = root, UseShellExecute = false };
         foreach (string arg in new[] { "-X", "utf8", Path.Combine(root, "tools", "stable_library.py"), profile })
             info.ArgumentList.Add(arg);
         if (args.Contains("--reindex")) info.ArgumentList.Add("--reindex");

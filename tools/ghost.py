@@ -45,7 +45,7 @@ class NoRedirect(HTTPRedirectHandler):
 class Reader:
     def __init__(self):
         token = os.environ.get("OSU_PUBLIC_TOKEN", "").strip()
-        if not token and os.name == "nt":
+        if not token and (os.name == "nt" or os.environ.get("DUEL_GUEST") == "1"):
             if __package__:
                 from .official_auth import access
             else:

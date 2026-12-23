@@ -40,19 +40,19 @@ def allowance(reader):
 
 @contextmanager
 def exclusive(folder):
-    """One writer per Windows profile. The OS releases this lock even if the game closes."""
-    import msvcrt
+    """One writer per profile. Closing the file also releases the lock after a crash."""
     with (folder / ".ghost.lock").open("a+b") as lock:
         lock.seek(0)
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise RuntimeError("busy") from None
-        try:
-            yield
-        finally:
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        yield
 
 
 def read(path):

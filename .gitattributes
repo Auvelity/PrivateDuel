@@ -1,6 +1,7 @@
 * text=auto
 *.patch -text
 *.cmd text eol=crlf
+*.sh text eol=lf
 *.py text eol=lf
 *.mjs text eol=lf
 *.md text eol=lf

@@ -11,7 +11,7 @@ def inputs():
     yield public if public.is_file() else ROOT / "README.md", "README.md"
     for path in (
         ".gitignore", ".gitattributes", ".github/ISSUE_TEMPLATE/bug_report.md", "RELEASE_NOTES.md",
-        "LAN.md", "BUILD.md", "duel.py", "duel_worker.py", "client.example.json", "server.example.json",
+        "LAN.md", "BUILD.md", "LINUX.md", "PrivateDuel.sh", "duel.py", "duel_worker.py", "client.example.json", "server.example.json",
         "Host OAuth.cmd", "Stop OAuth.cmd", "auth/README.md", "auth/service.mjs",
         "auth/standalone.mjs", "auth/service.test.mjs", "tests/test_auth_service.py",
         "Private Duel.cmd", "Import lazer settings.cmd", "Configure OAuth.cmd", "Expand Ghost.cmd",
@@ -21,6 +21,7 @@ def inputs():
         "decks/all-ranked.sql", "decks/check.sql", "decks/expire-ghosts.sql", "decks/five-pools.sql", "decks/schema.sql",
         "tests/catalog-fixture.sql", "tests/fixture.sql", "tests/test_config.py", "tests/test_deck.py",
         "tests/test_duel_library.py", "tests/test_ghost.py", "tests/test_opponents.py", "tests/test_preview.py",
+        "tests/test_linux.py",
         "tools/PortableBuild.targets", "tools/Setup/Program.cs", "tools/Setup/InstallWindow.cs",
         "tools/Setup/InstallWindow.xaml", "tools/Setup/app.manifest", "tools/Catalog/Preferences.cs",
         "tools/LanGuest/LazerLocation.cs", "tools/LanDuel/InviteAuthentication.cs", "tools/LanDuel/LocalRoomHost.cs",
@@ -28,7 +29,7 @@ def inputs():
     ):
         yield ROOT / path, path
     for name in ("auth_host", "auth_service", "deck", "ghost", "ghost_library", "graveyard", "official_auth", "pack_guest", "pack_setup",
-                 "pack_source", "preview", "preview_avatars", "preview_candidates", "preview_ghost",
+                 "pack_source", "pack_linux", "linux_launcher", "preview", "preview_avatars", "preview_candidates", "preview_ghost",
                  "preview_metadata", "preview_opponents", "preview_scout", "public_host", "seed",
                  "stable_library", "target_board"):
         path = "tools/" + name + ".py"
@@ -48,7 +49,13 @@ def package(output):
         for file, name in inputs():
             if file.is_symlink() or not file.resolve(strict=True).is_relative_to(ROOT):
                 raise ValueError(name)
-            z.write(file, "PrivateDuel/" + name)
+            if name == "PrivateDuel.sh":
+                entry = zipfile.ZipInfo("PrivateDuel/" + name)
+                entry.create_system = 3
+                entry.external_attr = 0o100755 << 16
+                z.writestr(entry, file.read_bytes())
+            else:
+                z.write(file, "PrivateDuel/" + name)
     with zipfile.ZipFile(tmp) as z:
         if len(set(z.namelist())) != len(z.namelist()) or z.testzip() is not None:
             raise ValueError("Invalid source package")

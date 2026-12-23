@@ -86,7 +86,7 @@ def select_candidates(rows, stable, name, existing=()):
 
 
 def public_reader():
-    if os.name == "nt" and not os.getenv("OSU_PUBLIC_TOKEN"):
+    if (os.name == "nt" or os.environ.get("DUEL_GUEST") == "1") and not os.getenv("OSU_PUBLIC_TOKEN"):
         from . import official_auth
         if not official_auth.access():
             if os.environ.get("DUEL_GUEST") == "1":

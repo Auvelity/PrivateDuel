@@ -1,12 +1,38 @@
 # 从源码构建 Private Duel
 
-如果只想游玩，请直接[下载安装包或便携版](README.md)。本文介绍怎样在 Windows 上编译客户端、运行检查和打包。
+如果只想游玩，请参阅[玩家指南](LAN.md)或 [Linux 启动说明](LINUX.md)。本文介绍如何构建 [Linux 便携版](#linux-便携版)和 Windows 安装包。
 
-## 准备环境
+## Linux 便携版
+
+构建需要 Python 3.10 或更高版本、Git、curl 和 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。在 Linux 上，从源码根目录执行以下命令。
+
+```sh
+export DUEL_HOME="$PWD/.work"
+python3 duel.py prepare
+python3 -m unittest discover -s tests
+python3 tools/pack_linux.py "$DUEL_HOME"
+```
+
+在 Windows 上也可以交叉打包。设置 `$env:DUEL_HOME` 并执行 `python duel.py prepare` 后，运行 `python tools/pack_linux.py $env:DUEL_HOME`。
+
+脚本对照客户端补丁检查上游源码，在工作目录的 `linux/build` 下构建启动器、曲库工具、房间服务及包含 Debug 客户端的回放工具。随后下载并校验 Linux x64 的 ASP.NET Core 运行时，按依赖清单收集托管程序集和 Linux 原生库。已具备这四个项目的可移植构建结果时，使用 `--binaries` 指定它们的父目录即可跳过编译。
+
+默认输出为 `.local/PrivateDuel-linux-x64.tar.gz` 和同名 `.sha256`。将两份文件放在同一目录，在 Linux 终端运行以下命令检查包和运行环境。
+
+```sh
+sha256sum -c PrivateDuel-linux-x64.tar.gz.sha256
+tar -xzf PrivateDuel-linux-x64.tar.gz
+cd PrivateDuel
+./PrivateDuel.sh --check
+```
+
+若需要一键官网授权，可在打包前放置与 Windows 版相同的公开 `auth-service.json`，详见[授权服务配置](auth/README.md)。本地挑战与双人匹配可以直接使用。第一次运行时客户端会单独获取上游游戏资源。
+
+## Windows 准备环境
 
 使用 Windows x64、Python 3.10 或更高版本、Git、curl、.NET 10 SDK 和 .NET Framework 4.8。建议在短路径下操作。`duel.py` 固定了上游源码提交，`prepare` 将其下载到独立工作目录并应用补丁。联机只需房间服务，客户端会在创建房间时自动启动它。
 
-## 编译与检查
+## Windows 编译与检查
 
 ```powershell
 $env:DUEL_HOME = Join-Path (Get-Location) '.work'
@@ -22,6 +48,8 @@ python duel.py preview
 `--settings` 检查流速绑定和离线计分。`MapCheck` 用临时文件和本机回环端口检查房间协商、传输与目录识别。两者都不启动游戏。`index` 使用已关闭的正式版 lazer 资料。如果只有 stable 曲库，可以跳过该步，通过启动器自动建立索引。修改过数据目录时可指定 `python duel.py index --realm "D:\osu-data\client.realm"`。
 
 ## 打包
+
+本节适用于 Windows x64。
 
 将带有 .NET 10 与 ASP.NET Core 10 同版本运行时的 x64 SDK 放在 `.work\sdk` 下，在项目根目录执行以下命令。打包脚本从 Python 官网取得固定版本的嵌入式运行环境并校验。开发模式启动参数需要 Debug 客户端。
 

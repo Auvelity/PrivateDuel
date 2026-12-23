@@ -813,10 +813,10 @@ index 0000000..9b085c6
 +}
 diff --git a/osu.Game/Online/Multiplayer/DuelMapDownloads.cs b/osu.Game/Online/Multiplayer/DuelMapDownloads.cs
 new file mode 100644
-index 0000000..80962fd
+index 0000000..d7d7575
 --- /dev/null
 +++ b/osu.Game/Online/Multiplayer/DuelMapDownloads.cs
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,136 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
@@ -863,6 +863,9 @@ index 0000000..80962fd
 +                }
 +                catch (Exception) { }
 +            }
++            if (OperatingSystem.IsLinux() && Environment.GetEnvironmentVariable("PRIVATE_DUEL_DOWNLOADS") is string downloads &&
++                local(downloads) && Directory.Exists(downloads))
++                return downloads;
 +            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 +        }
 +
@@ -1302,7 +1305,7 @@ index 0000000..2f9e445
 +}
 diff --git a/osu.Game/Online/Multiplayer/DuelRoomCode.cs b/osu.Game/Online/Multiplayer/DuelRoomCode.cs
 new file mode 100644
-index 0000000..b1c67e3
+index 0000000..e9b7c1b
 --- /dev/null
 +++ b/osu.Game/Online/Multiplayer/DuelRoomCode.cs
 @@ -0,0 +1,151 @@
@@ -1357,7 +1360,7 @@ index 0000000..b1c67e3
 +            // Reuse a manual LAN or public service without taking ownership of its lifetime.
 +            var existing = await discover(600, report, token).ConfigureAwait(false);
 +            if (existing.HasValue) return existing.Value;
-+            if (launcher == null) throw new InvalidDataException("找不到开服组件，请从 Private Duel.cmd 启动");
++            if (launcher == null) throw new InvalidDataException("找不到开服组件，请通过 Private Duel 启动器进入");
 +            token.ThrowIfCancellationRequested();
 +            report("正在准备临时公网服务 …");
 +            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1407,7 +1410,7 @@ index 0000000..b1c67e3
 +                        case "ROOM error api": failure = "未能申请公网地址，请检查网络或稍后重试"; break;
 +                        case "ROOM error dns": failure = "Cloudflare 域名解析失败，请检查 DNS"; break;
 +                        case "ROOM error tls": failure = "Cloudflare 证书验证失败，请检查网络与系统时间"; break;
-+                        case "ROOM error system-route": failure = "无法通过 Windows 系统代理申请公网地址"; break;
++                        case "ROOM error system-route": failure = "无法通过系统代理申请公网地址"; break;
 +                        case "ROOM error response": failure = "申请公网地址时收到异常响应，请检查网络"; break;
 +                        case "ROOM error edge": failure = "隧道节点连接失败，请检查出站端口 7844"; break;
 +                        case "ROOM error arguments": failure = "隧道程序参数不兼容，请更新客户端"; break;
@@ -4562,7 +4565,7 @@ index 0000000..e7b9f76
 +}
 diff --git a/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.Ghosts.cs b/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.Ghosts.cs
 new file mode 100644
-index 0000000..d2df6e9
+index 0000000..2aef899
 --- /dev/null
 +++ b/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.Ghosts.cs
 @@ -0,0 +1,340 @@
@@ -4880,7 +4883,7 @@ index 0000000..d2df6e9
 +            catch (Exception e)
 +            {
 +                Logger.Log($"Private Duel: Ghost worker unavailable ({e.GetType().Name}).");
-+                Schedule(() => hint.Text = "回放工具未能启动，请从 Private Duel.cmd 进入");
++                Schedule(() => hint.Text = "回放工具未能启动，请通过 Private Duel 启动器进入");
 +            }
 +            finally
 +            {

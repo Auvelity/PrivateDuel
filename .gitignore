@@ -23,4 +23,6 @@ tools/Catalog/FodyWeavers.*
 **/preview/
 **/packages/
 /PrivateDuel-*.zip
+/PrivateDuel-*.tar.gz
+/PrivateDuel-*.tar.gz.sha256
 /PrivateDuel-Setup*.exe

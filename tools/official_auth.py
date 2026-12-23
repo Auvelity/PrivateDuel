@@ -1,4 +1,4 @@
-"""User-driven public OAuth grant for a private, local replay challenge. Windows only."""
+"""User-driven OAuth. Windows uses DPAPI, Linux uses a launcher-scoped memory store."""
 import ctypes
 from ctypes import wintypes
 from base64 import urlsafe_b64encode
@@ -74,14 +74,53 @@ def protect(data, decrypt=False):
         ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(result.buffer))
 
 
+def session_request(action, grant=None):
+    # Only the launcher and local helpers share this Unix socket. No token in argv or files.
+    path = os.environ.get("PRIVATE_DUEL_SESSION")
+    if not path:
+        if action == "get":
+            return None
+        raise LoginError("授权会话未启动，请用 PrivateDuel.sh 启动客户端。")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            stream.settimeout(3)
+            stream.connect(path)
+            stream.sendall(json.dumps([action, grant]).encode() + b"\n")
+            with stream.makefile("rb") as reader:
+                result = json.loads(reader.readline(65537))
+            if action != "get" and result is not True:
+                raise ValueError()
+            return result
+    except (OSError, ValueError) as exc:
+        if action == "get":
+            return None
+        raise LoginError("本机授权会话已结束，请重新启动客户端。") from exc
+
+
+def read_grant():
+    if os.name == "posix":
+        return session_request("get")
+    return json.loads(protect(CACHE.read_bytes(), True)) if CACHE.is_file() else None
+
+
 def access():
-    if not CACHE.is_file():
-        return ""
-    grant = json.loads(protect(CACHE.read_bytes(), True))
-    return grant["token"] if grant["until"] > time.time() + 60 else ""
+    grant = read_grant()
+    return grant["token"] if grant and grant["until"] > time.time() + 60 else ""
+
+
+def forget():
+    if os.name == "posix":
+        session_request("clear")
+    else:
+        CACHE.unlink(missing_ok=True)
 
 
 def save_private(path, value):
+    if os.name == "posix":
+        if path != CACHE:
+            raise LoginError("Linux 便携版不保存 OAuth 应用密钥。")
+        session_request("put", value)
+        return
     DIR.mkdir(exist_ok=True)
     tmp = path.with_name(path.name + ".pending")
     tmp.write_bytes(protect(json.dumps(value).encode()))
@@ -89,7 +128,7 @@ def save_private(path, value):
 
 
 def application():
-    if not APP.is_file() or os.environ.get("DUEL_GUEST") == "1":
+    if os.name != "nt" or not APP.is_file() or os.environ.get("DUEL_GUEST") == "1":
         return None
     data = json.loads(protect(APP.read_bytes(), True))
     return data["id"], data["secret"]
@@ -109,9 +148,9 @@ class DenyRedirect(HTTPRedirectHandler):
 
 def public_identity():
     """Read only the signed-in player's public display identity. No interactive login."""
-    if not CACHE.is_file():
+    grant = read_grant()
+    if not grant:
         return None
-    grant = json.loads(protect(CACHE.read_bytes(), True))
     until = int(grant["until"]) - 60
     if until <= time.time():
         return None
@@ -180,7 +219,7 @@ def browser_code(cid, state, notify, challenge=None):
         link = ORIGIN + "/oauth/authorize?" + urlencode(options)
         notify("请在浏览器中确认 osu! 的授权请求。")
         if not webbrowser.open(link):
-            raise LoginError("浏览器未启动，请检查 Windows 默认浏览器。")
+            raise LoginError("浏览器未启动，请检查系统默认浏览器。")
         end = time.monotonic() + 240
         while not received and time.monotonic() < end:
             server.handle_request()

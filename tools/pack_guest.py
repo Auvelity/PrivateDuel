@@ -90,6 +90,7 @@ def package(home, build, output, binaries=None):
             add(root/"tools/LanDuel"/file, "source/LanDuel/"+file)
         add(root/"patches/osu-LICENCE.txt", "osu-LICENCE.txt")
         add(root/"LAN.md", "LAN.md")
+        add(root/"LINUX.md", "LINUX.md")
         add(root/"patches/client.patch", "source/client.patch")
         for name in ("LanGuest", "Catalog", "ReplayIndex"):
             for file in ("Program.cs", name+".csproj"):
