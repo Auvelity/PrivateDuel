@@ -2,9 +2,13 @@
 
 在自己的 osu!mania 曲库里抽五张牌，和朋友轮流选歌，或者挑战一段真实的历史回放。每轮按分差扣血，伤害倍率逐轮提高。
 
-**Windows x64 · v0.1.0-beta.2 · 非官方测试版 · 4K / 6K / 7K**
+**Windows x64 · v0.1.0-beta.3 · 非官方预发布版 · 4K / 6K / 7K**
 
-本项目基于 [osu!lazer](https://github.com/ppy/osu) 修改，与 ppy 无隶属关系。独立资料目录，手动演奏，不向官网提交成绩，不影响官方 PP 或排位分。双人模式目前面向受邀好友，仍待两台真实设备完成联测。
+[下载安装包](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-Setup.exe) · [下载便携版](https://github.com/Auvelity/PrivateDuel/releases/download/v0.1.0-beta.3/PrivateDuel-win-x64.zip) · [更新日志和校验值](https://github.com/Auvelity/PrivateDuel/releases/tag/v0.1.0-beta.3) · [好友联机指南](LAN.md)
+
+本项目基于 [osu!lazer](https://github.com/ppy/osu) 修改，与 ppy 无隶属关系。独立资料目录，手动演奏，不向官网提交成绩，不影响官方 PP 或排位分。双人模式面向受邀好友。
+
+**从旧版升级** 请双方退出旧客户端和房间服务，安装新版或解压到新目录。启动后核对菜单底部的 `v0.1.0-beta.3`，再创建房间。下载补图时，选择浏览器实际使用的文件夹。若已导入仍在等待，点「重新检测」核对当前难度和版本。
 
 ## 先开一局
 

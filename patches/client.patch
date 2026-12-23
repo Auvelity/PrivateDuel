@@ -601,10 +601,10 @@ index 2daa789..501be2e 100644
          }
 diff --git a/osu.Game/Online/Multiplayer/DuelLanConnection.cs b/osu.Game/Online/Multiplayer/DuelLanConnection.cs
 new file mode 100644
-index 0000000..ea6e1f1
+index 0000000..9b085c6
 --- /dev/null
 +++ b/osu.Game/Online/Multiplayer/DuelLanConnection.cs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,206 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Diagnostics;
@@ -638,6 +638,7 @@ index 0000000..ea6e1f1
 +        public string Rival { get; private set; } = "";
 +        public bool RoomChat { get; private set; }
 +        public DuelMapTransport? Transport { get; private set; }
++        public string DownloadHint { get; private set; } = "本机缺图，请从官网下载";
 +        public int[] Pool { get; private set; } = [];
 +        public JObject Deal { get; private set; } = null!;
 +        private int disposed;
@@ -719,6 +720,9 @@ index 0000000..ea6e1f1
 +            RoomChat = msg["roomChat"] is { Type: JTokenType.Boolean } chat && chat.Value<bool>();
 +            if (shareMaps && msg["mapRelay"] is { Type: JTokenType.Boolean } relay && relay.Value<bool>())
 +                Transport = new DuelMapTransport(host, systemRoute, lifetime.Token);
++            else if (!shareMaps) DownloadHint = "本机互传已关闭，请从官网下载";
++            else if (msg["mapRelay"] == null) DownloadHint = "房间服务为旧版，请从官网下载";
++            else DownloadHint = "对手未开互传或版本过旧，请从官网下载";
 +            if (msg["profile"] is { Type: JTokenType.Integer } profile && profile.Value<long>() is > 1 and <= int.MaxValue)
 +                RivalProfileId = profile.Value<int>();
 +            Pool = msg["maps"]!.ToObject<int[]>()!;
@@ -809,10 +813,10 @@ index 0000000..ea6e1f1
 +}
 diff --git a/osu.Game/Online/Multiplayer/DuelMapDownloads.cs b/osu.Game/Online/Multiplayer/DuelMapDownloads.cs
 new file mode 100644
-index 0000000..75cd438
+index 0000000..80962fd
 --- /dev/null
 +++ b/osu.Game/Online/Multiplayer/DuelMapDownloads.cs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,133 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
@@ -880,14 +884,14 @@ index 0000000..75cd438
 +
 +        // Only active between a failed local lookup and map readiness. Don't recurse, follow links,
 +        // touch browser partials, or ingest unrelated downloads. Never move the user's original.
-+        internal static async Task Find(string directory, DateTime since, DuelMapTarget target, Action<string> found,
-+                                        Action unavailable, CancellationToken token)
++        internal static async Task Find(string directory, DateTime since, DuelMapTarget target, Func<string, Task<bool>> found,
++                                        Action unavailable, CancellationToken token, Action<DuelMapResult>? mismatch = null, string? skipHash = null)
 +        {
-+            var seen = new Dictionary<string, (long Size, DateTime Written, bool Checked)>(StringComparer.OrdinalIgnoreCase);
++            var seen = new Dictionary<string, (long Size, DateTime Written, DateTime Created, bool Checked, int Attempts)>(StringComparer.OrdinalIgnoreCase);
 +            var options = new EnumerationOptions
 +            {
 +                RecurseSubdirectories = false, MatchCasing = MatchCasing.CaseInsensitive,
-+                AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Temporary,
++                AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Directory,
 +                IgnoreInaccessible = false,
 +            };
 +            bool notified = false, first = true;
@@ -901,21 +905,37 @@ index 0000000..75cd438
 +                        try
 +                        {
 +                            if (file.Length is <= 0 or > 536870912 || !file.Extension.Equals(".osz", StringComparison.OrdinalIgnoreCase)) continue;
-+                            if (!seen.TryGetValue(file.FullName, out var old) || file.Length != old.Size || file.LastWriteTimeUtc != old.Written)
++                            if (!seen.TryGetValue(file.FullName, out var old) || file.Length != old.Size || file.LastWriteTimeUtc != old.Written ||
++                                file.CreationTimeUtc != old.Created)
 +                            {
 +                                bool unrelatedOldFile = first && file.LastWriteTimeUtc < since && file.CreationTimeUtc < since &&
 +                                    (target.Set <= 0 || !file.Name.StartsWith($"{target.Set} ", StringComparison.Ordinal));
-+                                seen[file.FullName] = (file.Length, file.LastWriteTimeUtc, unrelatedOldFile);
++                                seen[file.FullName] = (file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc, unrelatedOldFile, 0);
 +                                continue;
 +                            }
 +                            if (old.Checked) continue;
-+                            using var ready = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
-+                            if (ready.Length != old.Size) continue;
-+                            bool match = DuelMapFiles.Matches(file.FullName, target, out _);
-+                            seen[file.FullName] = (old.Size, old.Written, true);
-+                            if (match && !token.IsCancellationRequested) found(file.FullName);
++                            DuelMapResult result;
++                            DuelMapTarget actual;
++                            using (var ready = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read))
++                            {
++                                if (ready.Length != old.Size) continue;
++                                result = DuelMapFiles.CheckPackage(file.FullName, target, out actual);
++                            }
++                            token.ThrowIfCancellationRequested();
++                            if (result == DuelMapResult.Ready && !string.Equals(actual.Hash, skipHash, StringComparison.OrdinalIgnoreCase))
++                            {
++                                // A parallel manual import may still be busy. Don't lose this download.
++                                if (!await found(file.FullName).ConfigureAwait(false)) continue;
++                            }
++                            else if (result is DuelMapResult.OtherVersion or DuelMapResult.WrongKeys or DuelMapResult.MissingAudio)
++                                mismatch?.Invoke(result);
++                            seen[file.FullName] = (old.Size, old.Written, old.Created, true, old.Attempts);
 +                        }
-+                        catch (InvalidDataException) { seen[file.FullName] = (file.Length, file.LastWriteTimeUtc, true); }
++                        catch (InvalidDataException)
++                        {
++                            if (!seen.TryGetValue(file.FullName, out var broken)) continue;
++                            seen[file.FullName] = (broken.Size, broken.Written, broken.Created, broken.Attempts >= 3, broken.Attempts + 1);
++                        }
 +                        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException) { }
 +                    }
 +                    first = false;
@@ -932,10 +952,10 @@ index 0000000..75cd438
 +}
 diff --git a/osu.Game/Online/Multiplayer/DuelMapFiles.cs b/osu.Game/Online/Multiplayer/DuelMapFiles.cs
 new file mode 100644
-index 0000000..3f257f2
+index 0000000..e620753
 --- /dev/null
 +++ b/osu.Game/Online/Multiplayer/DuelMapFiles.cs
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,266 @@
 +using System;
 +using System.Globalization;
 +using System.IO;
@@ -945,11 +965,13 @@ index 0000000..3f257f2
 +using System.Text;
 +using System.Threading;
 +using osu.Game.Beatmaps;
++using osu.Game.Database;
 +
 +namespace osu.Game.Online.Multiplayer
 +{
 +    internal readonly record struct DuelMapTarget(int Id, int Set, int Keys, string Hash);
-+    internal delegate System.Threading.Tasks.Task<bool> PrepareDuelMap(DuelMapTarget target, string? path, bool fromPeer, CancellationToken token);
++    internal enum DuelMapResult { Ready, Missing, OtherVersion, WrongKeys, MissingAudio, InvalidPackage, ImportFailed }
++    internal delegate System.Threading.Tasks.Task<DuelMapResult> PrepareDuelMap(DuelMapTarget target, string? path, bool fromPeer, CancellationToken token);
 +
 +    // Never expose a filename or a directory through the relay. Both sides use the chart's own
 +    // references, resolved against the local working set only. No received archive is extracted.
@@ -959,6 +981,44 @@ index 0000000..3f257f2
 +        private const int chartLimit = 16 * 1024 * 1024;
 +        private const int magic = 0x314D4450; // PDM1
 +        private readonly record struct Header(int Set, string Hash, string Music, string Background);
++
++        internal static string Reason(DuelMapResult result) => result switch
++        {
++            DuelMapResult.OtherVersion => "谱面版本不同，请获取对手使用的同版谱面",
++            DuelMapResult.WrongKeys => "模式或键数不符，请检查所选难度",
++            DuelMapResult.MissingAudio => "谱面包缺少音乐，请下载完整图集",
++            DuelMapResult.InvalidPackage => "无法读取谱面包，请检查下载是否完整",
++            DuelMapResult.ImportFailed => "导入失败，请检查磁盘空间后重试",
++            _ => "未找到本轮难度，请检查下方 ID 和目录",
++        };
++
++        // Offline imports often have no OnlineMD5Hash. Compare the actual .osu hash to
++        // the revealed card, including when the native importer finishes independently.
++        internal static DuelMapResult Check(BeatmapInfo map, DuelMapTarget target)
++        {
++            if (map.OnlineID != target.Id || map.BeatmapSet is not { DeletePending: false, OnlineID: > 0 } set)
++                return DuelMapResult.Missing;
++            if (map.Ruleset.OnlineID != 3 || map.Difficulty.CircleSize != target.Keys) return DuelMapResult.WrongKeys;
++            if ((target.Set > 0 && set.OnlineID != target.Set) ||
++                (target.Hash.Length != 0 && !string.Equals(map.MD5Hash, target.Hash, StringComparison.OrdinalIgnoreCase)))
++                return DuelMapResult.OtherVersion;
++            return DuelMapResult.Ready;
++        }
++
++        internal static (BeatmapInfo? Chart, DuelMapResult Status) Lookup(RealmAccess realm, DuelMapTarget target) =>
++            realm.Run<(BeatmapInfo?, DuelMapResult)>(r =>
++            {
++                r.Refresh();
++                int id = target.Id;
++                var status = DuelMapResult.Missing;
++                foreach (var map in r.All<BeatmapInfo>().Where(b => b.OnlineID == id))
++                {
++                    var match = Check(map, target);
++                    if (match == DuelMapResult.Ready) return (map.Detach(), match);
++                    if (match != DuelMapResult.Missing) status = match;
++                }
++                return (null, status);
++            });
 +
 +        private static bool safeName(string name)
 +        {
@@ -977,7 +1037,6 @@ index 0000000..3f257f2
 +        private static Header? inspect(byte[] chart, DuelMapTarget target)
 +        {
 +            string hash = Convert.ToHexString(MD5.HashData(chart)).ToLowerInvariant();
-+            if (target.Hash.Length != 0 && !hash.Equals(target.Hash, StringComparison.OrdinalIgnoreCase)) return null;
 +            int id = 0, set = 0, mode = -1;
 +            double keys = 0;
 +            string section = "", music = "", bg = "";
@@ -1009,34 +1068,50 @@ index 0000000..3f257f2
 +                    case ("[Difficulty]", "CircleSize"): double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out keys); break;
 +                }
 +            }
-+            if (mode != 3 || keys != target.Keys || id != target.Id || set <= 0 || target.Set > 0 && set != target.Set) return null;
++            if (id != target.Id || set <= 0) return null;
++            if (mode != 3 || keys != target.Keys) throw new MismatchedMap(DuelMapResult.WrongKeys);
++            if ((target.Set > 0 && set != target.Set) || (target.Hash.Length != 0 && !hash.Equals(target.Hash, StringComparison.OrdinalIgnoreCase)))
++                throw new MismatchedMap(DuelMapResult.OtherVersion);
 +            return new Header(set, hash, music, bg);
++        }
++
++        private sealed class MismatchedMap(DuelMapResult reason) : IOException
++        {
++            internal DuelMapResult Reason { get; } = reason;
 +        }
 +
 +        // Check both browser downloads and manually selected .osz files before the normal lazer import.
 +        internal static bool Matches(string path, DuelMapTarget target, out DuelMapTarget actual)
++            => CheckPackage(path, target, out actual) == DuelMapResult.Ready;
++
++        internal static DuelMapResult CheckPackage(string path, DuelMapTarget target, out DuelMapTarget actual)
 +        {
 +            actual = target;
 +            using var archive = ZipFile.OpenRead(path);
-+            if (archive.Entries.Count is 0 or > 5000 || archive.Entries.Sum(e => e.Length) > 1073741824) return false;
++            if (archive.Entries.Count is 0 or > 5000 || archive.Entries.Sum(e => e.Length) > 1073741824) return DuelMapResult.InvalidPackage;
 +            foreach (var e in archive.Entries)
 +            {
-+                if (!safeName(e.FullName.TrimEnd('/', '\\')) || (e.ExternalAttributes >> 16 & 0xf000) == 0xa000) return false;
++                if (!safeName(e.FullName.TrimEnd('/', '\\')) || (e.ExternalAttributes >> 16 & 0xf000) == 0xa000) return DuelMapResult.InvalidPackage;
 +            }
++            var status = DuelMapResult.Missing;
 +            long budget = 64 * 1024 * 1024;
 +            foreach (var e in archive.Entries.Where(e => e.Length is > 0 and <= chartLimit && e.Name.EndsWith(".osu", StringComparison.OrdinalIgnoreCase)))
 +            {
-+                if ((budget -= e.Length) < 0) return false;
++                if ((budget -= e.Length) < 0) return DuelMapResult.InvalidPackage;
 +                byte[] chart = new byte[(int)e.Length];
 +                using var input = e.Open();
 +                input.ReadExactly(chart);
-+                if (input.ReadByte() != -1 || inspect(chart, target) is not { } header) continue;
++                if (input.ReadByte() != -1) return DuelMapResult.InvalidPackage;
++                Header? candidate;
++                try { candidate = inspect(chart, target); }
++                catch (MismatchedMap e2) { status = e2.Reason; continue; }
++                if (candidate is not { } header) continue;
 +                if (!safeName(header.Music) || !archive.Entries.Any(a => a.Length > 0 &&
-+                    a.FullName.Replace('\\', '/').Equals(header.Music, StringComparison.OrdinalIgnoreCase))) continue;
++                    a.FullName.Replace('\\', '/').Equals(header.Music, StringComparison.OrdinalIgnoreCase))) return DuelMapResult.MissingAudio;
 +                actual = target with { Set = header.Set, Hash = header.Hash };
-+                return true;
++                return DuelMapResult.Ready;
 +            }
-+            return false;
++            return status;
 +        }
 +
 +        // Lazer replaces sets by online ID. Keep sibling difficulties that are already in the
@@ -1384,16 +1459,17 @@ index 0000000..b1c67e3
 +}
 diff --git a/osu.Game/Online/Multiplayer/LocalDuelClient.Lan.cs b/osu.Game/Online/Multiplayer/LocalDuelClient.Lan.cs
 new file mode 100644
-index 0000000..a6b37ea
+index 0000000..4bdcc8e
 --- /dev/null
 +++ b/osu.Game/Online/Multiplayer/LocalDuelClient.Lan.cs
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,368 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
 +using System.Linq;
 +using System.Threading.Tasks;
 +using Newtonsoft.Json.Linq;
++using osu.Framework.Logging;
 +using osu.Game.Online.Chat;
 +using osu.Game.Online.Multiplayer.MatchTypes.RankedPlay;
 +using osu.Game.Online.Rooms;
@@ -1598,6 +1674,7 @@ index 0000000..a6b37ea
 +                        items[selected].BeatmapChecksum != "") throw new InvalidDataException();
 +                    prepared = false;
 +                    beginMapWait();
++                    rejectedVersion = Maps[items[selected].BeatmapID].Checksum;
 +                    RestartDownloadSearch();
 +                    LanMapChanged?.Invoke("双方版本不同，请重新选取官网谱面包", expectedSet, items[selected].BeatmapID, true);
 +                    break;
@@ -1626,14 +1703,14 @@ index 0000000..a6b37ea
 +            }
 +        }
 +
-+        internal void PrepareSelected(string? path, DuelMapTarget? peer = null)
++        internal void PrepareSelected(string? path, DuelMapTarget? peer = null, bool recheck = false)
 +        {
 +            if (link == null || selected == null || checkMap == null || checking || prepared || LanError != null || mapWait == null)
 +            {
 +                if (peer != null) removeTemporary(path);
 +                return;
 +            }
-+            if (path != null && peer == null && transferWork != null) stopTransfer(true);
++            if (peer == null && transferWork != null) stopTransfer(true);
 +            checking = true;
 +            var token = mapWait.Token;
 +            var current = selected;
@@ -1645,17 +1722,22 @@ index 0000000..a6b37ea
 +            LanMapChanged?.Invoke(path == null ? "正在检查本机谱面 …" : "正在核对并导入谱面 …", set, item.BeatmapID, false);
 +            _ = Task.Run(async () =>
 +            {
-+                bool ok;
-+                try { ok = await prepare(target, path, peer != null, token).ConfigureAwait(false); }
-+                catch (Exception) { ok = false; }
++                DuelMapResult result;
++                try { result = await prepare(target, path, peer != null, token).ConfigureAwait(false); }
++                catch (Exception ex)
++                {
++                    result = ex is InvalidDataException ? DuelMapResult.InvalidPackage : DuelMapResult.ImportFailed;
++                    if (!token.IsCancellationRequested) Logger.Log($"Private Duel map {target.Id}: {ex.GetType().Name}", level: LogLevel.Important);
++                }
 +                finally { if (peer != null) removeTemporary(path); }
 +                Scheduler.Add(() =>
 +                {
 +                    if (token.IsCancellationRequested || connection != link || current != selected || LanError != null) return;
 +                    checking = false;
-+                    if (!ok)
++                    Logger.Log($"Private Duel map {target.Id}: {(peer != null ? "relay" : path != null ? "osz" : recheck ? "recheck" : "lookup")} {result}");
++                    if (result != DuelMapResult.Ready)
 +                    {
-+                        if (path == null && connection.Transport != null)
++                        if (path == null && !recheck && connection.Transport != null)
 +                        {
 +                            connection.Send(new { type = "needMap", map = item.BeatmapID, round = state.CurrentRound });
 +                            LanMapChanged?.Invoke("本机缺图，正在向对手请求 …", set, item.BeatmapID, true);
@@ -1663,14 +1745,18 @@ index 0000000..a6b37ea
 +                        else
 +                        {
 +                            if (peer != null) connection.Send(new { type = "cancelMap", map = item.BeatmapID, round = state.CurrentRound });
-+                            LanMapChanged?.Invoke(path == null ? "本机缺图，请从官网下载" : "版本不匹配或导入失败，请从官网下载", set, item.BeatmapID, true);
++                            string reason = path == null && !recheck && result == DuelMapResult.Missing
++                                ? connection.DownloadHint
++                                : DuelMapFiles.Reason(result);
++                            LanMapChanged?.Invoke(reason, set, item.BeatmapID, true);
 +                        }
-+                        if (searchWork == null) RestartDownloadSearch();
++                        if (searchWork == null || recheck) RestartDownloadSearch(recheck);
 +                        return;
 +                    }
 +                    stopSearch();
 +                    item.StarRating = Maps[item.BeatmapID].StarRating;
 +                    prepared = true;
++                    rejectedVersion = null;
 +                    LanMapChanged?.Invoke("本机已就绪，等待对方准备谱面 …", set, item.BeatmapID, false);
 +                    var actual = Maps[item.BeatmapID];
 +                    connection.Send(new { type = "prepared", map = item.BeatmapID, round = state.CurrentRound,
@@ -1747,16 +1833,17 @@ index 0000000..a6b37ea
 +}
 diff --git a/osu.Game/Online/Multiplayer/LocalDuelClient.Maps.cs b/osu.Game/Online/Multiplayer/LocalDuelClient.Maps.cs
 new file mode 100644
-index 0000000..5eb3c4e
+index 0000000..d1aa63a
 --- /dev/null
 +++ b/osu.Game/Online/Multiplayer/LocalDuelClient.Maps.cs
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,192 @@
 +using System;
 +using System.IO;
 +using System.Linq;
 +using System.Threading;
 +using System.Threading.Tasks;
 +using Newtonsoft.Json.Linq;
++using osu.Game.Beatmaps;
 +
 +namespace osu.Game.Online.Multiplayer
 +{
@@ -1767,6 +1854,8 @@ index 0000000..5eb3c4e
 +        private CancellationTokenSource? searchWork;
 +        private DateTime waitingSince;
 +        private bool transferUsed;
++        private string? rejectedVersion;
++        private Guid? observedImport;
 +
 +        private void beginMapWait()
 +        {
@@ -1774,6 +1863,23 @@ index 0000000..5eb3c4e
 +            mapWait = new CancellationTokenSource();
 +            waitingSince = DateTime.UtcNow.AddSeconds(-3);
 +            transferUsed = false;
++            rejectedVersion = null;
++            observedImport = null;
++        }
++
++        internal void ImportedWhileWaiting(BeatmapInfo chart)
++        {
++            if (mapWait == null || selected == null || prepared || checking || LanError != null) return;
++            var item = items[selected];
++            if (item.BeatmapID != chart.OnlineID || observedImport == chart.ID ||
++                string.Equals(rejectedVersion, chart.MD5Hash, StringComparison.OrdinalIgnoreCase)) return;
++            observedImport = chart.ID;
++            var target = new DuelMapTarget(item.BeatmapID, expectedSet, Keys, item.BeatmapChecksum);
++            var result = DuelMapFiles.Check(chart, target);
++            if (result == DuelMapResult.Ready)
++                PrepareSelected(null, recheck: true);
++            else if (transferWork == null && result != DuelMapResult.Missing)
++                LanMapChanged?.Invoke(DuelMapFiles.Reason(result), expectedSet, item.BeatmapID, true);
 +        }
 +
 +        private void endMapWait()
@@ -1792,16 +1898,17 @@ index 0000000..5eb3c4e
 +            searchWork = null;
 +        }
 +
-+        internal void RestartDownloadSearch()
++        internal void RestartDownloadSearch(bool rescan = false)
 +        {
 +            stopSearch();
-+            if (!DuelMapDownloads.Watch || mapWait == null || selected == null || prepared || checking || transferWork != null) return;
++            if (!DuelMapDownloads.Watch || mapWait == null || selected == null || prepared || checking) return;
 +            var item = items[selected];
 +            var target = new DuelMapTarget(item.BeatmapID, expectedSet, Keys, item.BeatmapChecksum);
 +            var job = searchWork = CancellationTokenSource.CreateLinkedTokenSource(mapWait.Token);
 +            var token = job.Token;
 +            string folder = DuelMapDownloads.DirectoryPath;
-+            var since = waitingSince;
++            var since = rescan ? DateTime.MinValue : waitingSince.AddMinutes(-30);
++            string? skipHash = rejectedVersion;
 +            _ = Task.Run(async () =>
 +            {
 +                void onFailure() => Scheduler.Add(() =>
@@ -1811,10 +1918,21 @@ index 0000000..5eb3c4e
 +                });
 +                try
 +                {
-+                    await DuelMapDownloads.Find(folder, since, target, path => Scheduler.Add(() =>
++                    await DuelMapDownloads.Find(folder, since, target, async path =>
 +                    {
-+                        if (searchWork == job && !checking && !prepared) PrepareSelected(path);
-+                    }), onFailure, token).ConfigureAwait(false);
++                        var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
++                        Scheduler.Add(() =>
++                        {
++                            bool available = searchWork == job && !checking && !prepared;
++                            accepted.TrySetResult(available);
++                            if (available) PrepareSelected(path);
++                        });
++                        return await accepted.Task.WaitAsync(token).ConfigureAwait(false);
++                    }, onFailure, token, reason => Scheduler.Add(() =>
++                    {
++                        if (searchWork == job && !checking && !prepared && transferWork == null)
++                            LanMapChanged?.Invoke(DuelMapFiles.Reason(reason), target.Set, target.Id, true);
++                    }), skipHash).ConfigureAwait(false);
 +                }
 +                catch (OperationCanceledException) { }
 +                catch (Exception) { onFailure(); }
@@ -1867,7 +1985,7 @@ index 0000000..5eb3c4e
 +                return;
 +            }
 +            var target = new DuelMapTarget(map, set, Keys, hash);
-+            stopSearch();
++            if (sending) stopSearch();
 +            var job = transferWork = CancellationTokenSource.CreateLinkedTokenSource(mapWait.Token);
 +            var token = job.Token;
 +            LanMapChanged?.Invoke(sending ? "正在向对手发送本轮谱面 …" : "正在接收对手的谱面 …", set, map, !sending);
@@ -4790,7 +4908,7 @@ index 0000000..d2df6e9
 +}
 diff --git a/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.Layout.cs b/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.Layout.cs
 new file mode 100644
-index 0000000..5789a7f
+index 0000000..f942ed2
 --- /dev/null
 +++ b/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.Layout.cs
 @@ -0,0 +1,355 @@
@@ -5099,7 +5217,7 @@ index 0000000..5789a7f
 +                Child = stack(14,
 +                    label("RANKED PLAY    /    osu!mania", 20).With(t => t.Colour = RankedPlayColourScheme.BLUE.Primary),
 +                    label(Environment.GetEnvironmentVariable("DUEL_FRAME_LOG") == "1" ? "Private Duel   ·   帧时间记录" : "Private Duel", 48),
-+                    both, hint, label("v0.1.0-beta.2    •    手动演奏    •    不计排名    •    回放下载有官网限额    •    Esc 返回", 17)),
++                    both, hint, label("v0.1.0-beta.3    •    手动演奏    •    不计排名    •    回放下载有官网限额    •    Esc 返回", 17)),
 +            };
 +            selectPage(canSearch ? 0 : 1);
 +        }
@@ -5547,10 +5665,10 @@ index 0000000..0274ccf
 +}
 diff --git a/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.cs b/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.cs
 new file mode 100644
-index 0000000..69745db
+index 0000000..e6f7cf8
 --- /dev/null
 +++ b/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/DuelSetupScreen.cs
-@@ -0,0 +1,786 @@
+@@ -0,0 +1,785 @@
 +// Private Duel preview for native mania. No API access from the game process.
 +using System;
 +using System.Collections.Generic;
@@ -6009,55 +6127,54 @@ index 0000000..69745db
 +            return true;
 +        }
 +
-+        private async Task<bool> prepareLanMap(DuelMapTarget target, string? selectedFile, bool fromPeer, System.Threading.CancellationToken token)
++        private async Task<DuelMapResult> prepareLanMap(DuelMapTarget target, string? selectedFile, bool fromPeer, System.Threading.CancellationToken token)
 +        {
 +            token.ThrowIfCancellationRequested();
-+            var (id, setId, columns, checksum) = target;
-+            if (columns != keys) return false;
-+            bool matches(BeatmapInfo map) => map.BeatmapSet?.OnlineID is > 0 && (setId == 0 || map.BeatmapSet.OnlineID == setId) &&
-+                map.OnlineID == id && map.Ruleset.OnlineID == 3 && map.Difficulty.CircleSize == keys &&
-+                (checksum.Length == 0 || map.MD5Hash.Equals(checksum, StringComparison.OrdinalIgnoreCase));
-+
-+            BeatmapInfo? find() => manager.GetAllUsableBeatmapSets().SelectMany(set => set.Beatmaps).FirstOrDefault(matches);
-+            var selectedMap = find();
++            int id = target.Id;
++            if (target.Keys != keys) return DuelMapResult.WrongKeys;
++            var (selectedMap, status) = DuelMapFiles.Lookup(preferenceRealm, target);
 +            if (selectedFile == null && selectedMap == null && library!.Installed(id))
 +            {
 +                await library.ImportMissing(manager, new[] { id }, Array.Empty<int>()).ConfigureAwait(false);
-+                selectedMap = find();
++                (selectedMap, status) = DuelMapFiles.Lookup(preferenceRealm, target);
 +            }
 +
 +            if (selectedFile != null)
 +            {
 +                var file = new FileInfo(selectedFile);
 +                if (!file.Exists || file.Length is <= 0 or > 536870912 || !file.Extension.Equals(".osz", StringComparison.OrdinalIgnoreCase))
-+                    return false;
++                    return DuelMapResult.InvalidPackage;
 +                // Lazer may remove staged imports. Never give it the user's download.
-+                string copy = Path.Combine(Path.GetTempPath(), $"duel-{Guid.NewGuid():N}.osz");
++                string copy = Path.Combine(LocalDuelClient.Folder, "staging", $"duel-{Guid.NewGuid():N}.osz");
++                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
 +                try
 +                {
 +                    File.Copy(file.FullName, copy);
-+                    if (!DuelMapFiles.Matches(copy, target, out var confirmed)) return false;
-+                    checksum = confirmed.Hash;
-+                    setId = confirmed.Set;
-+                    if (find() == null)
++                    var check = DuelMapFiles.CheckPackage(copy, target, out var confirmed);
++                    if (check != DuelMapResult.Ready) return check;
++                    target = confirmed;
++                    (selectedMap, status) = DuelMapFiles.Lookup(preferenceRealm, target);
++                    if (selectedMap == null)
 +                    {
-+                        if (fromPeer && manager.GetAllUsableBeatmapSets().FirstOrDefault(s => s.OnlineID == setId) is { } existing)
++                        if (fromPeer && manager.GetAllUsableBeatmapSets().FirstOrDefault(s => s.OnlineID == target.Set) is { } existing)
 +                            DuelMapFiles.KeepSiblings(copy, existing, manager, id, token);
 +                        token.ThrowIfCancellationRequested();
 +                        await manager.Import(new[] { copy }).ConfigureAwait(false);
++                        (selectedMap, status) = DuelMapFiles.Lookup(preferenceRealm, target);
++                        if (selectedMap == null && status == DuelMapResult.Missing) status = DuelMapResult.ImportFailed;
 +                    }
 +                }
 +                finally
 +                {
-+                    File.Delete(copy);
++                    try { File.Delete(copy); }
++                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 +                }
-+                selectedMap = find();
 +            }
 +
 +            token.ThrowIfCancellationRequested();
-+            if (selectedMap == null) return false;
++            if (selectedMap == null) return status;
 +            LocalDuelClient.Maps[id] = forCard(selectedMap);
-+            return true;
++            return DuelMapResult.Ready;
 +        }
 +
 +        private void showLoading(float fraction, string message)
@@ -6670,14 +6787,18 @@ index 0000000..132d603
 +}
 diff --git a/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/LanMapPanel.cs b/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/LanMapPanel.cs
 new file mode 100644
-index 0000000..f9523b0
+index 0000000..258514f
 --- /dev/null
 +++ b/osu.Game/Screens/OnlinePlay/Matchmaking/RankedPlay/LanMapPanel.cs
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,153 @@
++using System;
++using System.Linq;
 +using osu.Framework.Allocation;
 +using osu.Framework.Graphics;
 +using osu.Framework.Graphics.Containers;
 +using osu.Framework.Graphics.Shapes;
++using osu.Game.Beatmaps;
++using osu.Game.Database;
 +using osu.Game.Graphics;
 +using osu.Game.Graphics.Sprites;
 +using osu.Game.Graphics.UserInterface;
@@ -6697,9 +6818,17 @@ index 0000000..f9523b0
 +        [Resolved]
 +        private OsuGame game { get; set; } = null!;
 +
++        [Resolved]
++        private RealmAccess realm { get; set; } = null!;
++
++        private IDisposable? importWatch;
++        private int watchingId;
++
 +        private readonly OsuSpriteText message = label(24);
 +        private readonly OsuSpriteText number = label(21);
 +        private readonly LanMapFolderButton folder;
++        private readonly ShearedButton retry;
++        private readonly OsuSpriteText location = label(16);
 +        private readonly OsuSpriteText instruction = label(18);
 +        private readonly FormFileSelector chooser = new FormFileSelector(".osz")
 +        {
@@ -6729,8 +6858,16 @@ index 0000000..f9523b0
 +            folder = new LanMapFolderButton(560, () =>
 +            {
 +                showHint();
-+                client.RestartDownloadSearch();
++                client.RestartDownloadSearch(true);
 +            });
++            retry = new ShearedButton
++            {
++                Anchor = Anchor.TopCentre, Origin = Anchor.TopCentre, Width = 560, Height = 43,
++                TextSize = 20, Text = "已下载或已导入    /    重新检测",
++                LighterColour = RankedPlayColourScheme.BLUE.PrimaryDarker,
++                DarkerColour = RankedPlayColourScheme.BLUE.PrimaryDarkest,
++                Action = () => client.PrepareSelected(null, recheck: true),
++            };
 +            RelativeSizeAxes = Axes.Both;
 +            Alpha = 0;
 +            Children = new Drawable[]
@@ -6739,8 +6876,8 @@ index 0000000..f9523b0
 +                new FillFlowContainer
 +                {
 +                    Anchor = Anchor.Centre, Origin = Anchor.Centre, Width = 560, AutoSizeAxes = Axes.Y,
-+                    Direction = FillDirection.Vertical, Spacing = new Vector2(0, 16),
-+                    Children = new Drawable[] { message, number, website, folder, instruction, chooser },
++                    Direction = FillDirection.Vertical, Spacing = new Vector2(0, 12),
++                    Children = new Drawable[] { message, number, website, folder, location, instruction, retry, chooser },
 +                },
 +            };
 +            chooser.Current.BindValueChanged(e =>
@@ -6751,11 +6888,39 @@ index 0000000..f9523b0
 +            showHint();
 +        }
 +
-+        private void showHint() => instruction.Text = DuelMapDownloads.Watch
-+            ? "下载到此目录即可自动继续，无需双击 .osz" : "自动导入已关闭，可手动选择 .osz";
++        private void showHint()
++        {
++            string dir = DuelMapDownloads.DirectoryPath;
++            location.Text = DuelMapDownloads.Watch ? (dir.Length > 44 ? "…" + dir[^43..] : dir) : "未监测下载目录";
++            instruction.Text = DuelMapDownloads.Watch
++                ? "下载到此目录即可自动继续，无需双击 .osz" : "自动导入已关闭，可手动选择 .osz";
++        }
++
++        private void observe(int id)
++        {
++            if (watchingId == id) return;
++            importWatch?.Dispose();
++            importWatch = null;
++            watchingId = id;
++            if (id == 0) return;
++            // Native file drops and the game's own imports do not flow through the file chooser.
++            importWatch = realm.RegisterForNotifications(r => r.All<BeatmapInfo>().Where(b => b.OnlineID == id), (entries, _) =>
++            {
++                foreach (var chart in entries)
++                {
++                    if (chart.BeatmapSet?.DeletePending != false) continue;
++                    var copy = chart.Detach();
++                    Schedule(() =>
++                    {
++                        if (watchingId == id) client.ImportedWhileWaiting(copy);
++                    });
++                }
++            });
++        }
 +
 +        private void update(string text, int set, int id, bool missing)
 +        {
++            observe(missing ? id : 0);
 +            if (text.Length == 0)
 +            {
 +                this.Hide();
@@ -6767,13 +6932,14 @@ index 0000000..f9523b0
 +                ? $"https://osu.ppy.sh/beatmapsets/{set}#mania/{id}"
 +                : $"https://osu.ppy.sh/beatmaps/{id}");
 +            chooser.Current.Value = null;
-+            website.Alpha = folder.Alpha = instruction.Alpha = chooser.Alpha = missing ? 1 : 0;
++            website.Alpha = folder.Alpha = location.Alpha = instruction.Alpha = retry.Alpha = chooser.Alpha = missing ? 1 : 0;
 +            this.Show();
 +        }
 +
 +        protected override void Dispose(bool isDisposing)
 +        {
 +            client.LanMapChanged -= update;
++            importWatch?.Dispose();
 +            base.Dispose(isDisposing);
 +        }
 +    }

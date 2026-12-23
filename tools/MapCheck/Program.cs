@@ -6,7 +6,11 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using osu.Framework.Platform;
+using osu.Game.Beatmaps;
+using osu.Game.Database;
 using osu.Game.Online.Multiplayer;
+using osu.Game.Rulesets;
 
 var scratch = Directory.CreateTempSubdirectory("PrivateDuel-mapcheck-");
 Environment.SetEnvironmentVariable("DUEL_PREVIEW", scratch.FullName);
@@ -14,7 +18,7 @@ using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
 var token = deadline.Token;
 try
 {
-    byte[] chart = Encoding.UTF8.GetBytes("osu file format v14\n[General]\nAudioFilename: song.mp3\nMode: 3\n[Metadata]\nBeatmapID: 31\nBeatmapSetID: 20\n[Difficulty]\nCircleSize: 4\n[Events]\n0,0,\"cover.jpg\",0,0\n[HitObjects]\n");
+    byte[] chart = Encoding.UTF8.GetBytes("osu file format v14\n[General]\nAudioFilename: song.mp3\nMode: 3\n[Metadata]\nTitle:Fixture\nArtist:Test\nCreator:Fixture\nVersion:Easy\nBeatmapID: 31\nBeatmapSetID: 20\n[Difficulty]\nCircleSize: 4\n[Events]\n0,0,\"cover.jpg\",0,0\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,2000,1,0,0:0:0:0:\n");
     var target = new DuelMapTarget(31, 20, 4, Convert.ToHexString(MD5.HashData(chart)).ToLowerInvariant());
     byte[] music = new byte[2_110_000];
     new Random(17).NextBytes(music);
@@ -52,6 +56,7 @@ try
         {
             Interlocked.Increment(ref callbacks);
             found.TrySetResult(path);
+            return Task.FromResult(true);
         }, () => throw new InvalidDataException("unreachable"), stop.Token);
         await Task.Delay(1500, token);
         check(!found.Task.IsCompleted);
@@ -68,6 +73,38 @@ try
         try { await watcher; } catch (OperationCanceledException) { }
     }
     Console.WriteLine("Map files: valid, deferred, wrong map/set/keys/hash, unsafe entry, corruption, partial, locked, renamed, exactly once OK.");
+
+    // Simulate a saved download already present at the time of a retry, and a busy import.
+    using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
+    {
+        int offers = 0;
+        var watcher = DuelMapDownloads.Find(scratch.FullName, DateTime.MinValue, target, p =>
+        {
+            check(p == saved);
+            if (++offers == 2) stop.Cancel();
+            return Task.FromResult(offers > 1);
+        }, () => throw new InvalidDataException(), stop.Token);
+        try { await watcher; } catch (OperationCanceledException) { }
+        check(offers == 2);
+    }
+    var storage = new NativeStorage(Path.Combine(scratch.FullName, "database"));
+    using (var database = new RealmAccess(storage, "map-test"))
+    using (var rulesets = new RealmRulesetStore(database, storage))
+    {
+        check(DuelMapFiles.Lookup(database, target).Status == DuelMapResult.Missing);
+        var importer = new BeatmapImporter(storage, database);
+        string copy = Path.Combine(scratch.FullName, "native.osz");
+        File.Copy(saved, copy);
+        var result = await importer.Import(new ImportTask(copy));
+        check(result != null);
+        var ready = DuelMapFiles.Lookup(database, target);
+        check(ready.Status == DuelMapResult.Ready && ready.Chart?.BeatmapSet?.OnlineID == target.Set);
+        check(DuelMapFiles.Lookup(database, target with { Hash = new string('0', 32) }).Status == DuelMapResult.OtherVersion);
+        check(DuelMapFiles.Lookup(database, target with { Keys = 7 }).Status == DuelMapResult.WrongKeys);
+        check(DuelMapFiles.Lookup(database, target with { Set = 0, Hash = "" }).Status == DuelMapResult.Ready);
+        check(File.Exists(saved));
+    }
+    Console.WriteLine("Existing download, busy retry, native lazer import and private Realm lookup OK.");
 
     var builder = WebApplication.CreateSlimBuilder();
     builder.Logging.ClearProviders();
